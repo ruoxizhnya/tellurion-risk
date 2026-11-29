@@ -219,3 +219,11 @@ contracts（`risk` 快照 DTO 于 2026-11-11 落 v0.10.0）+ kit（鉴权，2026
 | R3 | compliance / alert 归属（U7） | **已裁（2026-10-24）**：检测器留 core，通道编排与报送归本仓 | 形状已冻结为只读 `risk_events` 聚合/报表（ADR-0004）；生产侧接线（core `alertLoop` → `POST /events`）**已落（2026-10-25）**，外部推送通道、生产侧重发 / outbox（现在满则丢弃、5xx 不重发）仍待 |
 | R4 | 鉴权角色矩阵 | **已裁（2026-10-25）**：读 viewer / 写 trader / 规则发布与审批 admin；机制在 kit `auth/httpadapter`，策略表在本仓 `internal/httpapi/policy.go`（ADR-0005）。**补裁（裁-17）**：服务间角色 `service` 只开 `resolve` / `events` 两条，`audit` 与管理面不开（ADR-0006） | 全端点 fail-closed；无 secret + 非回环拒绝启动；`service` 与真人角色并列写在同一条 `Roles`（any-of 且 kit 不排序） |
 | R5 | `CheckOrder` 的输入校验细表 | 零实现（F1） | 本表冻结错误语义与总判据；逐字段校验清单在实现单里用测试钉住，不在此处预写 |
+
+## 10. v2.0 目标增量（目标，非现状）
+
+> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认 `tellurion:docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
+
+- **本仓增量**：仅当 V2 触发时扩展选包保持 / 防抖、切换预算与防守回退的规则真相。
+- **门禁关联**：P2b（challenger 旁路与回退）。
+- **不变边界**：逐笔同步裁决仍留 core 进程内 `RiskPolicy.CheckOrder`；本仓不做裁决 / 下单 / 资金。
