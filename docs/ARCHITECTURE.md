@@ -226,4 +226,4 @@ contracts（`risk` 快照 DTO 于 2026-11-11 落 v0.10.0）+ kit（鉴权，2026
 
 - **本仓增量**：仅当 V2 触发时扩展选包保持 / 防抖、切换预算与防守回退的规则真相。
 - **门禁关联**：P2b（challenger 旁路与回退）。
-- **不变边界**：逐笔同步裁决仍留 core 进程内 `RiskPolicy.CheckOrder`；本仓不做裁决 / 下单 / 资金。
+- **不变边界**：逐笔同步裁决仍留 core 进程内 `risk.RiskEngine.CheckOrder`；本仓不做裁决 / 下单 / 资金。（2026-11-30 订正类型名；该接线在 core 侧尚未实现，待裁决，见 `tellurion:docs/TASKS.md` → `CORE-V2-P1A-CHECKORDER-ZERO-BROKER`。）
