@@ -4,9 +4,9 @@
 
 ## 1. 这是什么仓
 
-风控规则的**真相源**：规则定义、限额表、聚合监控与熔断。**同步裁决（`RiskPolicy`）留在 core 进程内**。
+风控规则的**真相源**：规则定义、限额表、聚合监控与熔断。**同步裁决（`risk.RiskEngine.CheckOrder`）留在 core 进程内**（接线已裁，见 ODR-075 D1）。
 
-**状态**：✅ 首批实装已收口（QT-42 X3a 规则侧 + X3b 快照侧 + PG Store 事务边界 + X3c 事件回传与监控 + X3d 熔断指令；G0–G4 与 `SVC-RISK-G1/G3/G4` 均于 2026-11-10 收口）。剩余 3 项 ⏸ 见 `docs/TASKS.md`（不属于本阶段目标）。
+**状态**：✅ 首批实装已收口（QT-42 X3a 规则侧 + X3b 快照侧 + PG Store 事务边界 + X3c 事件回传与监控 + X3d 熔断指令；G0–G4 与 `SVC-RISK-G1/G3/G4` 均于 2026-11-10 收口）。剩余 1 项 ⏸（`RISK-EVENTS-COVERAGE`），以 `docs/TASKS.md` 为准。
 规则定义 / 版本 / 审批 / 审计 + 快照内容寻址 / `resolve` / `snapshots/{hash}` / `bundle` 三端点 /
 进程内 `ParseBundle` 边界 + `POST /events`（批量、去重键、207）+ `POST /breakers`（幂等键、409）+
 `monitor/exposure` / `alerts` / `evaluate` 三端点（**只读 `risk_events` 聚合/报表**，检测器不搬出 core；
@@ -26,7 +26,7 @@
 **本仓今天的实现**（`internal/rule` / `internal/event` / `internal/breaker` / `internal/pgstore` /
 `internal/httpapi` / `cmd/riskservice`）：规则 4 端点 + 快照 3 端点 + 审计 1 端点 + 事件 1 端点 + 熔断 1 端点 +
 监控 3 端点 + 审批状态机 + 内容寻址 `version_hash` / `risk_rules_hash` + 审计 +
-`ParseBundle`（进程内 RiskPolicy 输入形状）+ 规则参数字典（`internal/rule/params.go`，14 个标量的
+`ParseBundle`（进程内 `risk.Policy` 输入形状）+ 规则参数字典（`internal/rule/params.go`，14 个标量的
 字段名 / 单位 / 取值域；写侧严格、读侧只拒未知键 —— 见 `docs/db-schema.md` §7）+ 事件去重落库 +
 熔断幂等落库 + `risk_events` 聚合读
 （`event.Reader`，Memory/PG）；持久化有 `Memory` 与 PG（`internal/pgstore`，启动时执行
@@ -102,7 +102,7 @@ go test ./...
 
 | 依赖 | 版本 | 说明 |
 |---|---|---|
-| `github.com/ruoxizhnya/tellurion-contracts` | `v0.10.0` | `RiskPolicy` 相关 DTO 只认契约；形状唯一真相 = `contracts/risk`（ADR-040）。2026-11-11 `RISK-CONTRACTS-SNAPSHOT-MIGRATION`：`Snapshot` / `SnapshotRule` / `Scope` / `RuleType` / `DomainSnapshotHash` / 四个跨仓哨兵改为别名 + `SnapshotHash` 委托 `Snapshot.Hash()`；`Bundle` / `ParseBundle` / `ForScope` 与参数字典留本仓。pin tag、不 pin 伪版本 |
+| `github.com/ruoxizhnya/tellurion-contracts` | `v0.10.0` | 风控快照 / 规则 DTO 只认契约；形状唯一真相 = `contracts/risk`（ADR-040）。2026-11-11 `RISK-CONTRACTS-SNAPSHOT-MIGRATION`：`Snapshot` / `SnapshotRule` / `Scope` / `RuleType` / `DomainSnapshotHash` / 四个跨仓哨兵改为别名 + `SnapshotHash` 委托 `Snapshot.Hash()`；`Bundle` / `ParseBundle` / `ForScope` 与参数字典留本仓。pin tag、不 pin 伪版本 |
 | `github.com/ruoxizhnya/tellurion-kit` | `v0.5.0` | 鉴权机制：`auth`（token 签发 / 解析）+ `auth/httpadapter`（net/http 适配、启动闸、Policy）。本仓只写策略表，不另造 token 校验。`v0.1.4` 起 `role=service` 的非数字 subject 不再被 401（resolve/events 两条 service 档位可用）。`v0.5.0`（2026-11-12 `X-DEP-BUMP-CONSUMERS`，tag `c794171`）要求 Go `>= 1.26.11`，并 pin `pgx v5.11.0`（MVS 抬升本仓 pgx） |
 | `github.com/jackc/pgx/v5` | `v5.11.0` | PostgreSQL 驱动。仅 `cmd/riskservice` 空白导入 `stdlib` 注册 `database/sql` 驱动；`internal/pgstore` 只用 `database/sql`，不直接依赖 pgx API（`pgconn` 仅用于唯一约束/连接级错误识别）。版本由 kit `v0.5.0` 的 MVS 带入（`v5.7.5 → v5.11.0`）并经 `govulncheck` 复核（旧版存在 GO-2026-5004，修复版 `v5.9.2`）。其它仓若仍 pin 旧档，跨仓抄 `pgxpool` / `pgtype` 用法前先核目标仓版本 |
 | Go 工具链（`go` directive） | `go 1.26.11` | `go.mod` 与 CI `actions/setup-go` 同一版本；kit `v0.5.0` 的工具链底线。旧版 Go 标准库存在可达漏洞（govulncheck 实测），不要把 directive 降回 `1.25.x` |
