@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-07
-verified-by: G4 施工——文档导航补 runbook（起停 / 审计 / 迁移 / 熔断 / 开关核对）
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：G4 施工——文档导航补 runbook（起停 / 审计 / 迁移 / 熔断 / 开关核对）
 ---
 
 # 文档导航 — tellurion-risk

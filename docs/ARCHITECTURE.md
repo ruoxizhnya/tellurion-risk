@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-11
-verified-by: 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-11-09）与 `SVC-RISK-G1/G3/G4`（2026-11-10）收口后校准：core 消费走 `contracts/risk` + `risk.PolicyFromSnapshot`（不经本仓 `ParseBundle`）、`risk_manager.*` 已删、`resolve_enabled` 出厂 `true`、探针改 HTTP、DDL 条数 12；此前 裁-15 鉴权接线（ADR-0005）+ QT-42 X3c core 腿
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-11-09）与 `SVC-RISK-G1/G3/G4`（2026-11-10）收口后校准：core 消费走 `contracts/risk` + `risk.PolicyFromSnapshot`（不经本仓 `ParseBundle`）、`risk_manager.*` 已删、`resolve_enabled` 出厂 `true`、探针改 HTTP、DDL 条数 12；此前 裁-15 鉴权接线（ADR-0005）+ QT-42 X3c core 腿
 ---
 
 # 架构 — tellurion-risk
