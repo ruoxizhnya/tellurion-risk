@@ -32,7 +32,7 @@ completed-2026-11-11: `RISK-CONTRACTS-SNAPSHOT-MIGRATION` ✅（快照形状 / �
 > 来源：v2 目标 §4/§6。本仓增量 = **仅当 V2 触发时**扩展选包保持 / 防抖、切换预算与防守回退的规则真相；**逐笔同步裁决仍留 core**。
 
 - **选包规则（P2b 相关）**：未触发（需 P2a 通过 + 动态选包 ADR Accepted），今天立单只能造空规则类型；不立。
-- **逐笔裁决**：不在本仓。目标 §2/§5.4 与 core `AGENTS.md:29` 都把同步裁决放在 core 的 `risk.RiskEngine.CheckOrder`；该边界**已裁定接线**（ODR-075 D1），施工在 core，见 `tellurion:CORE-V2-P1A-CHECKORDER-ZERO-BROKER`（⬜）。本仓只提供规则真相与快照。
+- **逐笔裁决**：不在本仓。目标 §2/§5.4 与 core `AGENTS.md:29` 都把同步裁决放在 core 的 `risk.RiskEngine.CheckOrder`；该边界**已裁定接线**（ODR-075 D1），施工在 core，见 `tellurion:CORE-V2-P1A-CHECKORDER-ZERO-BROKER`（✅ 2026-11-30，`862e657`）。本仓只提供规则真相与快照。
 - **`RISK-EVENTS-COVERAGE`**：维持 ⏸，与本轮门禁无关。
 
 ## 二、跨仓指针（不在本仓，勿双写）
