@@ -5,22 +5,48 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
+	"slices"
 	"strconv"
+	"strings"
+	"time"
 )
 
-// ParamKind 是词典字段的机器类型。集合冻结：新增第三种类型 = MINOR，
+// ParamKind 是词典字段的机器类型。集合冻结：新增种类 = MINOR，
 // 旧读者遇到不认识的类型必须 fail-closed 拒收（docs/ARCHITECTURE.md §9.6）。
+//
+// R-01 起新增 `string`（第三、四种只加 string 一种）：名单内容寻址字段是 64 位 hex、
+// 时点是 RFC3339、策略与姿态是枚举，用 float/int 装不下，硬塞会把「格式校验」变成
+// 「消费方各写一套」——那正是词典要消灭的漂移。
 type ParamKind string
 
 const (
 	ParamKindFloat ParamKind = "float"
 	ParamKindInt   ParamKind = "int"
+	// ParamKindString 是文本字段；取值域由 ParamSpec 的 Allowed / Format 表达。
+	ParamKindString ParamKind = "string"
 )
+
+// ParamFormat 是文本字段的格式约束（仅 ParamKindString 使用）。
+type ParamFormat string
+
+const (
+	// ParamFormatNone 不约束格式（仍要求非空白）。
+	ParamFormatNone ParamFormat = ""
+	// ParamFormatSHA256Hex 要求 64 位小写 hex（名单内容寻址）。
+	ParamFormatSHA256Hex ParamFormat = "sha256_hex"
+	// ParamFormatRFC3339 要求 RFC3339 时间戳（不得为未来由服务侧按时钟判定）。
+	ParamFormatRFC3339 ParamFormat = "rfc3339"
+)
+
+// sha256HexPattern 是内容寻址 hash 的写法：固定 64 位小写。
+var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // ParamSpec 是规则参数字典的一行：字段名 / 类型 / 单位 / 取值域 / 必填性。
 //
 // 取值域用区间表达：Min/Max 是端点，MinExclusive/MaxExclusive 决定端点是否可取；
 // Max == 0 表示无上界（本词典没有「上界恰为 0」的字段）。
+// 文本字段的取值域用 Allowed（枚举，空 = 不限）与 Format（格式）表达。
 //
 // 单位是唯一会让人算错钱的列：权重一律**组合净值小数**（0.10 = 10%），
 // 禁止 pct / 百分数形态（docs/db-schema.md §7）。
@@ -33,6 +59,8 @@ type ParamSpec struct {
 	Max          float64
 	MaxExclusive bool
 	Required     bool
+	Allowed      []string
+	Format       ParamFormat
 }
 
 // paramsByType 是**规则参数字典的唯一真相源**（文档在 docs/db-schema.md §7 与
@@ -76,6 +104,33 @@ var paramsByType = map[RuleType][]ParamSpec{
 			Min: 0, MinExclusive: true, Required: true},
 		{Name: "vol_lookback", Kind: ParamKindInt, Unit: "bar 数",
 			Min: 0, MinExclusive: true, Required: true},
+	},
+	// v2 可选族（ADR-046 D1 / R-01）：至多一条/类/scope，不在 ValidateScope 的「各恰好一条」里。
+	// 名单内容按 list_version_hash 内容寻址，快照里不内联全量标的（ADR-046 D1、§5.1）。
+	RuleTypeGovernanceBlacklist: {
+		{Name: "list_id", Kind: ParamKindString, Unit: "名单标识（人工可读，不是 hash）",
+			Required: true},
+		{Name: "list_version_hash", Kind: ParamKindString, Unit: "名单内容 sha256（hex，64 位小写）",
+			Required: true, Format: ParamFormatSHA256Hex},
+		{Name: "as_of", Kind: ParamKindString, Unit: "名单快照时点（RFC3339）",
+			Required: true, Format: ParamFormatRFC3339},
+		// 源失败策略只有 fail-closed 一种合法值（ADR-046 D4：不得静默当作「无名单」）。
+		// 扩值 = 改语义，须 ADR；词典先拒，避免消费方各写一套。
+		{Name: "source_policy", Kind: ParamKindString, Unit: "源失败策略（ADR-046 D4：仅 fail_closed）",
+			Required: true, Allowed: []string{SourcePolicyFailClosed}},
+	},
+	RuleTypeOvernightBudget: {
+		{Name: "threshold_set_version", Kind: ParamKindString, Unit: "阈值集版本（校准登记键）",
+			Required: true},
+		// 触发后只许降仓：乘数域 (0,1]，「>1 = 加仓」在语义上就是错的。
+		{Name: "exposure_cap_multiplier", Kind: ParamKindFloat, Unit: "触发后仓位上限乘数（0.5 = 腰斩）",
+			Min: 0, MinExclusive: true, Max: 1, Required: true},
+		// 上界不在这里拍常数：硬杠杆边界归 parameter_bounds（V-33），本表只要求为正。
+		{Name: "leverage_cap", Kind: ParamKindFloat, Unit: "触发后总杠杆上限（倍数；上界归 parameter_bounds）",
+			Min: 0, MinExclusive: true, Required: true},
+		// 缺数据降级姿态：缺省解析为最保守的 halt（不是放行，ADR-046 D4）。
+		{Name: "conservative_default", Kind: ParamKindString, Unit: "缺数据降级姿态（缺省 halt）",
+			Allowed: []string{OvernightConservativeDegrade, OvernightConservativeHalt}},
 	},
 }
 
@@ -130,13 +185,60 @@ func validateParams(t RuleType, canonical []byte) error {
 			}
 			continue
 		}
-		v, err := parseParamValue(spec, value)
-		if err != nil {
-			return err
+		switch spec.Kind {
+		case ParamKindFloat, ParamKindInt:
+			v, err := parseParamValue(spec, value)
+			if err != nil {
+				return err
+			}
+			values[spec.Name] = v
+		case ParamKindString:
+			if err := validateStringParam(spec, value); err != nil {
+				return err
+			}
+		default:
+			// 未知种类 fail-closed：装不下的字段不猜（docs/ARCHITECTURE.md §9.6）。
+			return fmt.Errorf("%w: param %q has unknown kind %q",
+				ErrInvalidParams, spec.Name, spec.Kind)
 		}
-		values[spec.Name] = v
 	}
 	return validateParamsTogether(t, values)
+}
+
+// validateStringParam 校验文本字段：非空白 + 枚举（Allowed）+ 格式（Format）。
+//
+// 时点的「不得为未来」需时钟，不放在这里：词典是纯判定，时钟由家族解析函数
+// 显式传入（ParseGovernanceListParams），否则同一 params 的合法性随调用时刻漂移。
+func validateStringParam(spec ParamSpec, raw json.RawMessage) error {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return fmt.Errorf("%w: param %q must be a string", ErrInvalidParams, spec.Name)
+	}
+	if strings.TrimSpace(s) == "" {
+		return fmt.Errorf("%w: param %q must not be blank", ErrInvalidParams, spec.Name)
+	}
+	if len(spec.Allowed) > 0 && !slices.Contains(spec.Allowed, s) {
+		return fmt.Errorf("%w: param %q (%q) must be one of %v",
+			ErrInvalidParams, spec.Name, s, spec.Allowed)
+	}
+	switch spec.Format {
+	case ParamFormatNone:
+		return nil
+	case ParamFormatSHA256Hex:
+		if !sha256HexPattern.MatchString(s) {
+			return fmt.Errorf("%w: param %q must be 64 lowercase hex characters (sha256)",
+				ErrInvalidParams, spec.Name)
+		}
+	case ParamFormatRFC3339:
+		if _, err := time.Parse(time.RFC3339, s); err != nil {
+			return fmt.Errorf("%w: param %q must be an RFC3339 timestamp: %v",
+				ErrInvalidParams, spec.Name, err)
+		}
+	default:
+		return fmt.Errorf("%w: param %q has unknown format %q",
+			ErrInvalidParams, spec.Name, spec.Format)
+	}
+	return nil
 }
 
 // rejectUnknownParamKeys 是**读侧**的全部校验：只拒词典外的键名。

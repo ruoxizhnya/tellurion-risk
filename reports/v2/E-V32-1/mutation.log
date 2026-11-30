@@ -1,7 +1,23 @@
 # E-V32-1 · mutation.log
 
-=== E-V32-1 / mutation #1（未执行） ===
+=== E-V32-1 / mutation #1（未校准拒绝启用 → 放行） ===
 time (local)      : 2026-12-01
-状态              : 未执行 —— 本条尚无产物可破坏
-原因              : R-01 未施工；契约两族需 contracts v0.11.0（W1-01）先发版
-重开条件          : 见 UNCOVERED.md「重开条件」三段；落地后在此追加真实破坏验证记录
+target            : tellurion-risk:internal/rule/overnight.go
+改坏              : `OvernightBudgetParams.ValidateForActivation` 的未校准分支改成 `!p.Calibrated && false`
+                    （等价于未校准阈值集也能启用 —— 正是 E-V32-1 要判死的失败模式）
+命令              : go test ./internal/rule -run TestOvernightBudgetParams -count=1
+改坏后退出码      : 1（非 0，FAIL）
+失败证据          :
+  --- FAIL: TestOvernightBudgetParams/absent_conservative_default_defaults_to_halt_and_stays_uncalibrated (0.00s)
+      overnight_test.go:28: uncalibrated thresholds must refuse activation, got <nil>
+  --- FAIL: TestOvernightBudgetParams/explicit_degrade_posture_is_parsed_but_activation_still_refused (0.00s)
+      overnight_test.go:66: want ErrInvalidParams, got <nil>
+  FAIL	tellurion-risk/internal/rule	0.050s
+  FAIL
+改坏后文件 SHA256 : 151372897DF337EA2DA3FCE0B00F3FD0F27DA2C17EBA39548E9AC03E496E1F60
+改坏前文件 SHA256 : 05215C8C3465795BDCB28ED332E9A79136ACBD29EB779F6ED7C913C601B891C9
+还原后文件 SHA256 : 05215C8C3465795BDCB28ED332E9A79136ACBD29EB779F6ED7C913C601B891C9
+逐字节一致        : 是 —— 用改坏前的备份文件 copy 覆盖还原，还原后 SHA256 与改坏前**逐字节相同**（三处 SHA256 均为实测）
+还原后命令        : go test ./internal/rule -run TestOvernightBudgetParams -count=1
+还原后退出码      : 0（exit code: 0，ok tellurion-risk/internal/rule）
+结论              : 「阈值未校准拒绝启用」是被测试真钉住的闸门：改坏即红，逐字节还原即复绿。

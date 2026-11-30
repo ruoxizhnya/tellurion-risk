@@ -136,6 +136,25 @@ verified-by: 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-
   ——历史快照按当年词典写入，重校会让钉住的历史 `risk_rules_hash` 不可读（`db-schema.md` §7.2）。
 - **单位**：权重一律**小数**（`0.10` = 10%）；`pct` / 百分数形态被拒。这是本项目算错过钱的那一列。
 
+**v2 两族可选规则**（ADR-046 D1/D2/D4；与 `db-schema.md` §7.5 同名同序，除 `conservative_default` 外全部必填）：
+
+| `type` | 字段 | 类型 | 单位 / 口径 | 取值域 | 必填 |
+|---|---|---|---|---|---|
+| `governance_blacklist` | `list_id` | string | 名单标识（人工可读，不是 hash） | 非空白 | ✅ |
+| | `list_version_hash` | string | 名单内容 sha256（hex，64 位小写） | `^[0-9a-f]{64}$` | ✅ |
+| | `as_of` | string | 名单快照时点（RFC3339） | RFC3339，且**不得为未来** | ✅ |
+| | `source_policy` | string | 源失败策略（ADR-046 D4：仅 fail_closed） | 枚举 `{fail_closed}` | ✅ |
+| `overnight_budget` | `threshold_set_version` | string | 阈值集版本（校准登记键） | 非空白 | ✅ |
+| | `exposure_cap_multiplier` | float | 触发后仓位上限乘数（0.5 = 腰斩） | `(0, 1]` | ✅ |
+| | `leverage_cap` | float | 触发后总杠杆上限（倍数；上界归 `parameter_bounds`） | `> 0` | ✅ |
+| | `conservative_default` | string | 缺数据降级姿态（缺省 `halt`） | 枚举 `{degrade, halt}` | ❌ |
+
+- 两族是**可选**规则：至多一条/类/scope；旧四类的「各恰好一条」不受影响（`ValidateScope` 语义不变）。
+- 未知键 / 缺内容寻址字段 / 格式不符 / `as_of` 为未来 → `400 invalid_params`（`ParseGovernanceListParams`）。
+- `overnight_budget` 的阈值集未校准时**拒绝启用**（`ValidateForActivation` → `400 invalid_params`）：
+  今天的校准白名单为空，属预期行为；见 `reports/v2/E-V32-1/thresholds.md`。
+- **未覆盖**：两族尚未能落 `risk.rule_*` 表（DDL `CHECK` 仍只列旧四类，改 DDL 属 W2）。
+
 ### 审计读（viewer）—— ✅ 已实现（2026-10-25）
 
 | 方法 | 路径 | 用途 | 现状 |

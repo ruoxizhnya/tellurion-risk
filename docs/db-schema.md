@@ -154,7 +154,8 @@ verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`S
 
 > **本节是 `params` 的唯一真相源**（2026-10-26，QT-74）。`docs/api-schema.md` §1.1 有同一张表，
 > 两处**同名同序**；代码侧唯一实现在 `internal/rule/params.go` 的 `paramsByType`，
-> `TestParamsDictionary_IsPinned` 把 14 个标量逐项钉死。三处任一漂移都应被打回。
+> `TestParamsDictionary_IsPinned` 把旧四类的 14 个标量逐项钉死，
+> v2 两族可选规则（§7.5）由 `TestParamsDictionary_OptionalFamiliesPinned` 钉住。三处任一漂移都应被打回。
 
 ### 7.1 14 个标量（按 `type` 分组）
 
@@ -193,7 +194,7 @@ verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`S
 
 | 变更 | 级别 | 后果 |
 |---|---|---|
-| 新增字段 / 新增 `RuleType` | MINOR | 旧快照仍可读（读侧不校验必填）；消费方按新键映射 |
+| 新增字段 / 新增 `RuleType` / 新增 `ParamKind`（如 v2 的 `string`） | MINOR | 旧快照仍可读（读侧不校验必填）；消费方按新键映射 |
 | 删字段 / 改名 / **改单位口径** | **breaking** | 必须升域标签（`DomainSnapshotHash` / `DomainVersionHash` 升 `v2`）——单位改了而键名没变时 **hash 一个字节都不变**，历史 run 的含义会静默漂移 |
 
 ### 7.4 `risk.limits` 的处置
@@ -209,6 +210,39 @@ verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`S
 
 第 2 条已满足，第 1 条未满足 ⇒ `risk.limits` 继续不启用。至此 §7 的规则快照既是限额的**目标**真相，
 也是**当前运行时**真相；双 owner 登记已收口，见 §8。
+
+### 7.5 v2 两族可选规则（`governance_blacklist` / `overnight_budget`）
+
+> 来源：ADR-046 D1/D2/D4（Accepted 2026-12-01）+ v2 设计 §V-31 / §V-32；契约形状随
+> `contracts v0.11.0` 发版，risk 侧解析与校验在 `internal/rule/{blacklist,overnight}.go`。
+> 两族是**可选**规则：至多一条/类/scope，缺失不破坏旧四类的「各恰好一条」（`ValidateScope` 行为不变）。
+
+| `type` | 字段 | 类型 | 单位 / 口径 | 取值域 | 必填 |
+|---|---|---|---|---|---|
+| `governance_blacklist` | `list_id` | string | 名单标识（人工可读，不是 hash） | 非空白 | ✅ |
+| | `list_version_hash` | string | 名单内容 sha256（hex，64 位小写） | `^[0-9a-f]{64}$` | ✅ |
+| | `as_of` | string | 名单快照时点（RFC3339） | RFC3339，且**不得为未来**（按时钟判定） | ✅ |
+| | `source_policy` | string | 源失败策略（ADR-046 D4：仅 fail_closed） | 枚举 `{fail_closed}` | ✅ |
+| `overnight_budget` | `threshold_set_version` | string | 阈值集版本（校准登记键） | 非空白 | ✅ |
+| | `exposure_cap_multiplier` | float | 触发后仓位上限乘数（0.5 = 腰斩） | `(0, 1]` | ✅ |
+| | `leverage_cap` | float | 触发后总杠杆上限（倍数；上界归 `parameter_bounds`） | `> 0` | ✅ |
+| | `conservative_default` | string | 缺数据降级姿态（缺省 `halt`） | 枚举 `{degrade, halt}` | ❌ |
+
+**三条判定（不在词典里、在家族解析函数里）**：
+
+1. `as_of` 不得为未来：名单未生效不得提前使用（`ParseGovernanceListParams(raw, now)`，时钟显式传入）。
+2. `source_policy` 只有 `fail_closed` 一个合法值：名单缺失 / 哈希不符 / 解析失败一律拒绝，
+   **不得**静默当作「无名单」（ADR-046 D4）；扩值 = 改语义，须 ADR。
+3. 隔夜阈值**未校准拒绝启用**：`overnight_budget` 的 `threshold_set_version` 必须在
+   `calibratedOvernightThresholdSets` 白名单里（今天的白名单为空——`I-V32.P6` 事件研究属 W2），
+   否则 `ValidateForActivation` 返回 `ErrInvalidParams`；`conservative_default` 缺省解析为
+   `halt`（最保守），结构性上无法表达「缺数据即放行」。判据与现状见
+   `reports/v2/E-V32-1/thresholds.md`。
+
+**未覆盖（如实登记）**：`risk.rule_defs.type` / `risk.rule_revisions.type` 的 DDL `CHECK` 仍只列旧四类，
+即两族规则**尚未能落 PG**（内存 Store 与快照读路径可用）。改 DDL 属 W2 落库范围，不在 R-01 边界内
+（任务单明列 `ddl.go` 禁改）；重开条件见 `reports/v2/E-V31-1/list-model.md` 与
+`reports/v2/E-V32-1/thresholds.md`。名单条目（`BlacklistEntry`）与阈值族的**入库表**同样待 W2 立单。
 
 ## 8. 「限额真相」双 owner 登记（2026-11-07 登记 · **2026-11-11 已收口**）
 

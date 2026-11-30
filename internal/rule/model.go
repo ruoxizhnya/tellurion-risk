@@ -21,13 +21,19 @@ const (
 	RuleTypeStopLoss       = contractsrisk.RuleTypeStopLoss
 	RuleTypeRegime         = contractsrisk.RuleTypeRegime
 	RuleTypeTakeProfit     = contractsrisk.RuleTypeTakeProfit
+	// v2 两族可选规则（ADR-046 D1 / R-01）：至多一条/类/scope，缺失不破坏旧四类的
+	// 「各恰好一条」；出现即必须严格解码（params.go 词典 + blacklist.go/overnight.go）。
+	RuleTypeGovernanceBlacklist = contractsrisk.RuleTypeGovernanceBlacklist
+	RuleTypeOvernightBudget     = contractsrisk.RuleTypeOvernightBudget
 )
 
 var ruleTypes = map[RuleType]struct{}{
-	RuleTypePositionSizing: {},
-	RuleTypeStopLoss:       {},
-	RuleTypeRegime:         {},
-	RuleTypeTakeProfit:     {},
+	RuleTypePositionSizing:      {},
+	RuleTypeStopLoss:            {},
+	RuleTypeRegime:              {},
+	RuleTypeTakeProfit:          {},
+	RuleTypeGovernanceBlacklist: {},
+	RuleTypeOvernightBudget:     {},
 }
 
 // Scope 是规则适用范围。找不到对应 scope 的规则 = 没有规则，不允许"用默认限额"。

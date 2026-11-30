@@ -42,8 +42,11 @@ cmd/
                      默认监听 127.0.0.1:8089（ADR-036 G0；从 8086 移开，避开 ai-service）
 internal/
   rule/              领域核心：RuleType/Scope/Status 冻结枚举、Revision 校验与参数规范化、
-                     参数字典（params.go：14 个标量，写侧严格 / 读侧只拒未知键，见 db-schema §7）、
+                     参数字典（params.go：旧四类 14 个标量 + v2 两族可选规则
+                     `governance_blacklist` / `overnight_budget`，写侧严格 / 读侧只拒未知键，见 db-schema §7）、
                      VersionHash、快照内容寻址（Snapshot / SnapshotHash / ParseBundle）、
+                     名单模型（blacklist.go：BlacklistEntry 入库校验 + PIT 生效判定）与
+                     隔夜阈值族（overnight.go：校准白名单 + 「未校准拒绝启用」闸门）、
                       Store 端口（含 Tx 事务语义）+ Memory 实现、Migrations()（**12 条**幂等 DDL：1 schema + 7 表 + 3 索引 + 1 ALTER，实测 `internal/rule/ddl.go`）、
                       Service（Create / Update / Approve / List / Audit / Resolve / GetSnapshot）
   pgstore/           PG 实现：rule.Store / event.Store / event.Reader / breaker.Store（Tx = 数据库事务 + FOR UPDATE 行锁）+ Migrate
@@ -206,7 +209,7 @@ contracts（`risk` 快照 DTO 于 2026-11-11 落 v0.10.0）+ kit（鉴权，2026
 - **frozen（改 = breaking + ADR）**：`RiskEngine` 四方法签名；`OrderIntent` / `Verdict` 的 wire 字段名与类型；`Verdict` 零值 = 拒绝；`risk_rules_hash` 的算法与域标签。
 - **stable（改 = MINOR + CHANGELOG；语义变更 = MAJOR / ADR）**：既有端点路径与错误码；`RuleSnapshot` / `RuleEvent` / `BreakerCommand` 的字段集（加字段 MINOR，改名 / 删字段 breaking）；监控三端点的响应字段与 `payload` 投影字段（加字段 MINOR）。
 - **evolving（⛔ 冻结前不实现）**：熔断指令的**执行方**与 ACK（升格 ADR）；监控的外部推送通道（webhook / 消息平台）与按节流策略的报送。
-- **规则类型枚举**：新增类型 = MINOR，但**旧读者必须 fail-closed 拒收未知类型**；改既有类型的语义 = breaking（历史 `risk_rules_hash` 的可比性失效）。
+- **规则类型枚举**：新增类型 = MINOR，但**旧读者必须 fail-closed 拒收未知类型**；改既有类型的语义 = breaking（历史 `risk_rules_hash` 的可比性失效）。v2 两族 `governance_blacklist` / `overnight_budget` 自 contracts `v0.11.0` 起可选（ADR-046 D1），解析与校验在 `internal/rule/{blacklist,overnight}.go`，判据见 `TestBlacklistEntry` / `TestOvernightBudgetParams`。
 - **快照格式**：新格式必须保留旧格式读取器（否则历史回测不可复现，`docs/api-schema.md` §4）。
 - **路径**：只增不删；废弃走 `Deprecated` 头 + 一个 MINOR 周期。
 

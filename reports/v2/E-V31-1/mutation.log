@@ -1,0 +1,21 @@
+# E-V31-1 · mutation.log
+
+=== E-V31-1 / mutation #1（缺原因拒绝入库 → 放行） ===
+time (local)      : 2026-12-01
+target            : tellurion-risk:internal/rule/blacklist.go
+改坏              : `BlacklistEntry.Validate` 的 reason 非空判定改成 `strings.TrimSpace(e.Reason) == "" && false`
+                    （等价于不再拒绝「缺原因」的名单条目）
+命令              : go test ./internal/rule -run TestBlacklistEntry -count=1
+改坏后退出码      : 1（非 0，FAIL）
+失败证据          :
+  --- FAIL: TestBlacklistEntry/missing_reason_is_rejected (0.00s)
+      blacklist_test.go:52: want ErrInvalidParams, got <nil>
+  FAIL	tellurion-risk/internal/rule	0.050s
+  FAIL
+改坏后文件 SHA256 : F56C96251E9CCAB4BEAE9410AE7BC3A12C46ADA5BCB0DD832589E593414B25E4
+改坏前文件 SHA256 : 4801B2F58DBC1A0617048349EBF5519F25FB3FE05BD41294277E806358CC25BB
+还原后文件 SHA256 : 4801B2F58DBC1A0617048349EBF5519F25FB3FE05BD41294277E806358CC25BB
+逐字节一致        : 是 —— 用改坏前的备份文件 copy 覆盖还原，还原后 SHA256 与改坏前**逐字节相同**（三处 SHA256 均为实测）
+还原后命令        : go test ./internal/rule -run TestBlacklistEntry -count=1
+还原后退出码      : 0（exit code: 0，ok tellurion-risk/internal/rule）
+结论              : 「缺原因拒绝入库」是被测试真钉住的断言：改坏即红、还原即绿，不是「只写一句声称通过」。

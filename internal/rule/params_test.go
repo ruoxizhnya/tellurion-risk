@@ -82,6 +82,64 @@ func TestParamsDictionary_IsPinned(t *testing.T) {
 	}
 }
 
+// TestParamsDictionary_OptionalFamiliesPinned 把 v2 两族可选规则（R-01 / ADR-046 D1）
+// 的词典行钉住：字段名 / 类型 / 单位 / 必填 / 取值域 / 格式与枚举。
+//
+// 旧四类的 14 个标量仍由 TestParamsDictionary_IsPinned 钉死；本表只覆盖新增两族
+// （`governance_blacklist` / `overnight_budget`），漂移同样必须在这里红。
+func TestParamsDictionary_OptionalFamiliesPinned(t *testing.T) {
+	dict := ParamsDictionary()
+
+	gov := dict[RuleTypeGovernanceBlacklist]
+	if len(gov) != 4 {
+		t.Fatalf("governance_blacklist: got %d fields, want 4", len(gov))
+	}
+	wantGov := []struct {
+		name   string
+		kind   ParamKind
+		unit   string
+		format ParamFormat
+	}{
+		{"list_id", ParamKindString, "名单标识（人工可读，不是 hash）", ParamFormatNone},
+		{"list_version_hash", ParamKindString, "名单内容 sha256（hex，64 位小写）", ParamFormatSHA256Hex},
+		{"as_of", ParamKindString, "名单快照时点（RFC3339）", ParamFormatRFC3339},
+		{"source_policy", ParamKindString, "源失败策略（ADR-046 D4：仅 fail_closed）", ParamFormatNone},
+	}
+	for i, w := range wantGov {
+		got := gov[i]
+		if got.Name != w.name || got.Kind != w.kind || got.Unit != w.unit || got.Format != w.format {
+			t.Fatalf("governance_blacklist[%d] = {%s %s %q %q}, want {%s %s %q %q}",
+				i, got.Name, got.Kind, got.Unit, got.Format, w.name, w.kind, w.unit, w.format)
+		}
+		if !got.Required {
+			t.Fatalf("governance_blacklist.%s must be required（缺内容寻址字段即拒）", got.Name)
+		}
+	}
+	if len(gov[3].Allowed) != 1 || gov[3].Allowed[0] != SourcePolicyFailClosed {
+		t.Fatalf("source_policy allowed values: got %v, want [%s]", gov[3].Allowed, SourcePolicyFailClosed)
+	}
+
+	on := dict[RuleTypeOvernightBudget]
+	if len(on) != 4 {
+		t.Fatalf("overnight_budget: got %d fields, want 4", len(on))
+	}
+	if on[0].Name != "threshold_set_version" || on[0].Kind != ParamKindString || !on[0].Required {
+		t.Fatalf("overnight_budget[0] = %+v", on[0])
+	}
+	if on[1].Name != "exposure_cap_multiplier" || on[1].Kind != ParamKindFloat ||
+		on[1].Min != 0 || !on[1].MinExclusive || on[1].Max != 1 || on[1].MaxExclusive {
+		t.Fatalf("overnight_budget[1] = %+v（仓位乘数域应为 (0,1]）", on[1])
+	}
+	if on[2].Name != "leverage_cap" || on[2].Kind != ParamKindFloat ||
+		on[2].Min != 0 || !on[2].MinExclusive || on[2].Max != 0 {
+		t.Fatalf("overnight_budget[2] = %+v（杠杆上限域应为 (0,+∞)，上界归 parameter_bounds）", on[2])
+	}
+	if on[3].Name != "conservative_default" || on[3].Required ||
+		len(on[3].Allowed) != 2 {
+		t.Fatalf("overnight_budget[3] = %+v（conservative_default 非必填、枚举二选一）", on[3])
+	}
+}
+
 // ─── 写侧：严格按词典校验 ─────────────────────────────────────────
 
 func TestValidate_RejectsParamsOutsideDictionary(t *testing.T) {
