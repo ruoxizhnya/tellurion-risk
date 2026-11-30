@@ -2,11 +2,11 @@
 
 - 会话/任务：`W1-00-EVIDENCE-GATE`（B0 第 0 号）
 - 登记日：2026-12-01（从原共享 `COVERAGE.md` 迁出）
+- 迁移说明：原先挂在本文件的两条产物类登记（R-01 的 `E-V32-1` 与提醒里的 `E-V31-1`）已由 R-01 会话
+  接回自己的登记文件 `r-01-rule-contract.md` —— 谁产出谁登记，本文件不再代持（一个 E-ID 只许一处，R-F）。
 
 ## [R]/[Q] 登记项
 
-- `E-V32-1` — R-01 风控快照两族可选规则（`governance_blacklist` / `overnight_budget`）的阈值与
-  「未校准拒绝启用」判定（`thresholds.md`），当前未覆盖
-
-> 提醒：R-01 的完成项里还有 `reports/v2/E-V31-1/list-model.md`。该目录一旦创建，必须由 R-01
-> 会话在自己的登记文件里登记，否则门禁 R-D 会判「有目录没登记」。
+[R] none —— 本文件无产物类验收，原因：W1-00 的交付物是本门禁用例 `TestV2Evidence` 自身（`[T]` 性质）与
+`reports/v2/` 骨架 + `COVERAGE.d/` 索引改造，不产生 `[R]/[Q]` 类报告产物；R-01 的阈值/名单证据由
+`r-01-rule-contract.md` 认领。
