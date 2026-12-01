@@ -153,9 +153,11 @@ RISK_TEST_DSN='postgres://user:pass@127.0.0.1:5432/tellurion_risk_test?sslmode=d
   go test ./internal/pgstore -count=1 -v
 ```
 
-- 覆盖四条腿：`TestMigrationReplay_Integration` / `TestQueryEvents_Integration` /
-  `TestLegacyActorNullRow_Integration` / `TestApprovePromotesRevisionOnRealPG`。
-- 未设 `RISK_TEST_DSN` 时四条腿 **skip**（`SKIP: RISK_TEST_DSN not set`，不是假绿）。
+- 覆盖六条腿：`TestMigrationReplay_Integration` / `TestQueryEvents_Integration` /
+  `TestLegacyActorNullRow_Integration` / `TestApprovePromotesRevisionOnRealPG` /
+  `TestParameterBoundsStoreOnRealPG`（`parameter_bounds` 四态写读判定）/
+  `TestParameterBoundsTypeCheckUpgradesLegacySchemaOnRealPG`（旧库升级：旧行不受影响、重复执行不报错）。
+- 未设 `RISK_TEST_DSN` 时这些腿 **skip**（`SKIP: RISK_TEST_DSN not set`，不是假绿）。
 - 旧名 `TELLURION_RISK_TEST_DSN` 已废弃：设它不会再跑任何用例（避免「设一个名只跑一半腿」的假绿）。
 - `[已执行 2026-11-10]` 本机 PostgreSQL 16.15（`127.0.0.1:5432`，库 `tellurion_risk_test`）：
   `RISK_TEST_DSN=... go test ./internal/pgstore -count=1 -v` → 全部 PASS（含 `TestMigrationReplay_Integration`），

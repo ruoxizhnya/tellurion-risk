@@ -52,6 +52,7 @@ completed-2026-11-11: `RISK-CONTRACTS-SNAPSHOT-MIGRATION` ✅（快照形状 / �
 - **⑥ 边界**：本仓 `internal/rule/{model,params,blacklist,overnight}.go` 及其测试、`reports/v2/**`、`docs/{db-schema,api-schema,ARCHITECTURE}.md`；契约形状与发版归 `tellurion-contracts`（`v0.11.0` 已发，本仓只升 pin）；名单事件源归 data `I-V31.P1`，订单闸门/PIT 回测归 core `I-V31.P4/P5`。
 - **重开条件（三条未覆盖，如实登记）**：
   1. **落库待 W2（PG CHECK）**：`risk.rule_defs.type` / `risk.rule_revisions.type` 的 `CHECK` 仍只列旧四类（`internal/rule/ddl.go:13`、`:27`），即两族规则**尚不能落 PG**（内存 Store 与快照读路径可用）；改 `ddl.go` 属 W2（新增两族取值 + 迁移三件套），本任务单明列禁改。重开 = W2 立单改 DDL 并同步 `docs/db-schema.md`。
+     > 2026-12-01 更新：**第三族 `parameter_bounds` 已可落库**——两条 `DO $$ … $$` 迁移把该取值纳入两张表的 `type CHECK`（旧四类行不受影响、重复执行不报错；真库四态判据 `internal/pgstore/bounds_pg_test.go`，写法见 `docs/db-schema.md` §4/§7.5）。本条剩余部分只指 `governance_blacklist` / `overnight_budget` 两族**仍不可落** `risk.rule_*`；重开条件不变（各自立单放宽词表）。
   2. **阈值校准属 `I-V32.P6`（W2）**：`calibratedOvernightThresholdSets` 为空，任何 `overnight_budget` 阈值集启用都会被 `ValidateForActivation` 拒绝（这是预期行为，不是缺陷）；阈值须由历史分位 + 样本外校准得出。重开 = W2 产出 `reports/v2/E-V32-4/event-study.md` 后把版本登记进白名单，并在 `reports/v2/E-V32-1/thresholds.md` 更新校准状态。
   3. **盘前扫描属 `I-V31.P3~P6` + core `I-V31.P4/P5`**：名单生成、盘前扫描/漏扫告警、订单闸门、PIT 回测、复核与移除流程均未实现；名单条目表与按 `list_version_hash` 的内容寻址存储同样待立数据面单。重开 = 各自仓任务单承接；本仓只提供名单模型与规则参数真相。
      > 2026-12-01 更新：**复核与移除流程已由 `RISK-V2-W2-BLACKLIST-REVIEW` 落地**（名单条目表 + 复核留痕表 + 四端点）；仍未做的是**盘前扫描作业**（`I-V31.P3`）、**名单版本内容寻址**（条目表暂无 `list_id` / `list_version_hash` 列，随 `I-V31.P3/P5` 立单）与 **core 侧订单闸门 / PIT 回测**（见 §3.1）。

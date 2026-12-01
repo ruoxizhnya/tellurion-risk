@@ -10,7 +10,7 @@ var migrationStatements = []string{
 	`CREATE TABLE IF NOT EXISTS risk.rule_defs (
 		rule_id          TEXT PRIMARY KEY,
 		scope            TEXT NOT NULL CHECK (scope IN ('global','account','strategy','symbol')),
-		type             TEXT NOT NULL CHECK (type IN ('position_sizing','stop_loss','regime','take_profit')),
+		type             TEXT NOT NULL CHECK (type IN ('position_sizing','stop_loss','regime','take_profit','parameter_bounds')),
 		description      TEXT NOT NULL DEFAULT '',
 		head_revision    INTEGER NOT NULL CHECK (head_revision > 0),
 		status           TEXT NOT NULL CHECK (status IN ('draft','approved','active','deprecated')),
@@ -24,7 +24,7 @@ var migrationStatements = []string{
 		rule_id      TEXT NOT NULL REFERENCES risk.rule_defs(rule_id),
 		revision     INTEGER NOT NULL CHECK (revision > 0),
 		scope        TEXT NOT NULL CHECK (scope IN ('global','account','strategy','symbol')),
-		type         TEXT NOT NULL CHECK (type IN ('position_sizing','stop_loss','regime','take_profit')),
+		type         TEXT NOT NULL CHECK (type IN ('position_sizing','stop_loss','regime','take_profit','parameter_bounds')),
 		params       JSONB NOT NULL,
 		description  TEXT NOT NULL DEFAULT '',
 		status       TEXT NOT NULL CHECK (status IN ('draft','approved','active','deprecated')),
@@ -146,6 +146,46 @@ var migrationStatements = []string{
 
 	`CREATE INDEX IF NOT EXISTS blacklist_reviews_symbol_idx
 		ON risk.blacklist_reviews (symbol, seq)`,
+
+	// parameter_bounds 纳入 `type CHECK`（V-33.P2 / I-V36.P2 的落库面，2026-12-01）：
+	// 上面两条 CREATE TABLE 只管空库；已存在的库 `CREATE TABLE IF NOT EXISTS` 不会改约束，
+	// 所以旧库靠下面两条 ALTER 放宽词表。**只加词表值**，不动列的语义与其它取值域。
+	//
+	// 可重放 / 兼容：
+	//   - 旧四类行仍在新词表内，`ADD CONSTRAINT` 的既有行校验必然通过 ⇒ 旧行不受影响；
+	//   - 整个 DO 块是一个隐式事务：drop 与 add 之间没有「约束缺失」的时间窗，
+	//     并发写入不会在窗口里塞进非法 type；
+	//   - DO 块先看约束定义是否已含 parameter_bounds，已含即 no-op ⇒ 重复执行不报错、
+	//     不重建约束、不每次启动重扫表。
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conrelid = 'risk.rule_defs'::regclass
+			  AND conname = 'rule_defs_type_check'
+			  AND pg_get_constraintdef(oid) LIKE '%parameter_bounds%'
+		) THEN
+			ALTER TABLE risk.rule_defs DROP CONSTRAINT IF EXISTS rule_defs_type_check;
+			ALTER TABLE risk.rule_defs ADD CONSTRAINT rule_defs_type_check
+				CHECK (type IN ('position_sizing','stop_loss','regime','take_profit','parameter_bounds'));
+		END IF;
+	END
+	$$`,
+
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conrelid = 'risk.rule_revisions'::regclass
+			  AND conname = 'rule_revisions_type_check'
+			  AND pg_get_constraintdef(oid) LIKE '%parameter_bounds%'
+		) THEN
+			ALTER TABLE risk.rule_revisions DROP CONSTRAINT IF EXISTS rule_revisions_type_check;
+			ALTER TABLE risk.rule_revisions ADD CONSTRAINT rule_revisions_type_check
+				CHECK (type IN ('position_sizing','stop_loss','regime','take_profit','parameter_bounds'));
+		END IF;
+	END
+	$$`,
 }
 
 // Migrations 返回迁移语句的副本（调用方不能改到内部数组）。

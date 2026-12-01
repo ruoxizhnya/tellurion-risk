@@ -26,8 +26,11 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
 
 **约束（2026-10-23 落地）**：
 
-- `rule_defs`：`PRIMARY KEY (rule_id)`；`CHECK (scope IN (...))` / `CHECK (type IN (...))` 与 Go 侧冻结枚举**同源**；
+- `rule_defs`：`PRIMARY KEY (rule_id)`；`CHECK (scope IN (...))` 与 Go 侧冻结枚举**同源**；
+  `CHECK (type IN (...))` 是 Go 侧 `ruleTypes` 的**子集**——能解析 ≠ 能落库，词表外取值在库层就写不进（§7.5）；
   `CHECK ((status = 'active') = (active_revision IS NOT NULL))` —— 定义级 status 只表达「有没有生效 revision」。
+  **2026-12-01（`parameter_bounds` 落库）**：`type` 词表新增 `parameter_bounds`，旧四类取值与其它列语义一字未改；
+  `governance_blacklist` / `overnight_budget` 仍不在词表内（仍不可落 PG），见 §7.5。
 - `rule_revisions`：`PRIMARY KEY (rule_id, revision)` + `UNIQUE (rule_id, version_hash)`；
   `CHECK ((status IN ('approved','active','deprecated')) = (approved_at IS NOT NULL))` —— 未批准过的 revision 不得带批准时间。
 - `audit_logs`：`seq BIGSERIAL PRIMARY KEY`；`action CHECK IN ('create','update','approve','deprecate')`；**不设更新路径**（只追加）。
@@ -106,6 +109,11 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
   （本节原先的「迁移文件只放 `migrations/`」随取向 ① 作废。）
 - **只前滚**：已合并的迁移不改；修错靠新增一条。
 - 每条必须可重入（`IF NOT EXISTS` / `IF EXISTS`），且能在空库上一次跑完。
+- **放宽既有 `CHECK` 的写法（2026-12-01，`parameter_bounds` 首个实例）**：`CREATE TABLE IF NOT EXISTS`
+  改不了已存在的表，所以旧库的 `type CHECK` 靠 `DO $$ … $$` 块放宽——先查 `pg_constraint`
+  （约束定义是否已含新取值），未含才在**同一个隐式事务**里 `DROP CONSTRAINT IF EXISTS` + `ADD CONSTRAINT`。
+  这样：重复执行 no-op（不报错、不重建约束、不每次启动重扫表）、旧行仍在新词表内故迁移必然通过、
+  drop 与 add 之间没有「约束缺失」的时间窗（并发写入塞不进非法 type）。
 - 跨 schema 取数只走**只读视图或 API**；出现 `join` 别人的表就是边界腐化的第一信号。
 - 结构变更的同步义务：本文件 + `docs/ARCHITECTURE.md` 的「数据归属」节必须同一次提交里更新。
 
@@ -267,12 +275,25 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
    缺键 / `null` ⇒ 未登记（nil，`MissingCircuitThresholds()` 可判定），消费路径**不补默认值**；
    显式 `0` 拒收（比例阈值写 0 = 一有亏损就熔断，与「停用」相反）。
 
-**未覆盖（如实登记）**：`risk.rule_defs.type` / `risk.rule_revisions.type` 的 DDL `CHECK` 仍只列旧四类，
-即三族规则**尚未能落 PG**（内存 Store 与快照读路径可用）。改 DDL 属 W2 落库范围，不在 R-01 边界内
-（任务单明列 `ddl.go` 禁改）；重开条件见 `reports/v2/E-V31-1/list-model.md` 与
-`reports/v2/E-V32-1/thresholds.md`。**名单条目入库表已于 2026-12-01 落地**（`risk.blacklist_entries` +
-`risk.blacklist_reviews`，见 §1；`RISK-V2-W2-BLACKLIST-REVIEW`）；阈值族入库表与上面两处 `type` CHECK
-仍待立单。
+**落库现状（2026-12-01 更新，逐族列，不再笼统写「三族」）**：
+
+- `parameter_bounds`：**已可落 PG**。`risk.rule_defs.type` / `risk.rule_revisions.type` 的 `CHECK`
+  已纳入该取值（`internal/rule/ddl.go` 两条 `DO $$ … $$` 迁移，可重放、旧四类行不受影响，
+  写法见 §4）；真库判据（写 → 读回 → `MissingCircuitThresholds()` 四态：缺键 / `null` / 部分登记 / 全部登记）
+  见 `internal/pgstore/bounds_pg_test.go`。
+- `governance_blacklist` / `overnight_budget`：**仍不可落** `risk.rule_*` 表——两处 `type CHECK` 未纳入这两个取值
+  （内存 Store 与快照读路径可用）。重开 = 各自立单按 §4 的 `DO` 块模式放宽词表并同步本节；
+  `overnight_budget` 另有前置：校准白名单为空时 `ValidateForActivation` 恒拒（属预期，见 §7.5 判定 3）。
+- 名单**条目**入库表已于 2026-12-01 落地（`risk.blacklist_entries` + `risk.blacklist_reviews`，见 §1；
+  `RISK-V2-W2-BLACKLIST-REVIEW`），与「`governance_blacklist` **规则**能否落 `risk.rule_*`」是两件事，
+  不要因为条目表在而认为该族规则已可落库。
+- **`list_id` 列挂起（属 `I-V31.P3/P5`，不在本轮）**：`risk.blacklist_entries` 今天没有 `list_id` /
+  `list_version_hash` 列，`ListVersion` / `VerifyListVersion` 把**整张表**当作一份名单派生 hash。
+  `list_id` 与内容自校验的关系是**半耦合**：hash 帧里不含 `list_id`（`contracts/risk.BlacklistList.Hash()`
+  只编码条目），所以加列不会让历史 hash 失效；但加列后必须**同批**改 `ListVersion` / `VerifyListVersion`
+  的取数口径（按 `list_id` 过滤），否则多份名单会派生出同一个 hash ——「格式对、内容对不上」的静默漂移。
+  挂起理由：多名单分组与盘前扫描（`I-V31.P3`）是同一个设计面，单独加列只会造出无人使用的半成品。
+  **重开条件**：盘前扫描/名单版本内容寻址立单时，同批加列 + 改两处取数口径 + 同步 §1 与 `internal/rule/blacklist_review.go` 注释。
 
 ## 8. 「限额真相」双 owner 登记（2026-11-07 登记 · **2026-11-11 已收口**）
 

@@ -531,6 +531,10 @@ func TestMigrations_PinTheAdjudicatedShape(t *testing.T) {
 		"risk.blacklist_reviews",
 		"CHECK ((kind = 'removal') = (approval_seq IS NOT NULL))",
 		"CREATE INDEX IF NOT EXISTS blacklist_reviews_symbol_idx",
+		// parameter_bounds 落库（V-33.P2）：两张表的 type 词表都含该取值，
+		// 且旧库走「先查约束定义、未含才在隐式事务里 drop+add」的可重放放宽块。
+		"CHECK (type IN ('position_sizing','stop_loss','regime','take_profit','parameter_bounds'))",
+		"pg_get_constraintdef(oid) LIKE '%parameter_bounds%'",
 	}
 	for _, want := range required {
 		if !strings.Contains(all, want) {

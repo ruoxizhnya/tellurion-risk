@@ -161,7 +161,9 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds
 - `list_version_hash` 的**内容编码只有一份**（`contracts v0.13.0` 的 `risk.BlacklistList.Hash()`）：
   本仓写入/校验走 `BlacklistService.ListVersion` / `VerifyListVersion`，不再只做 64 位小写格式检查 —
   格式对、内容对不上（`ErrBlacklistHashMismatch`）同样是坏数据。
-- **未覆盖**：三族尚未能落 `risk.rule_*` 表（DDL `CHECK` 仍只列旧四类，改 DDL 属 W2）。
+- **落库现状（2026-12-01 更新，逐族列）**：本节两族（`governance_blacklist` / `overnight_budget`）**仍不可落**
+  `risk.rule_*` 表（DDL `type CHECK` 未纳入这两个取值；内存 Store 与快照读路径可用）——重开 = 各自立单放宽词表，
+  写法与判据见 `db-schema.md` §4 / §7.5；下文第三族 `parameter_bounds` 已于同日可落库。
 
 **v2 第三族 `parameter_bounds`（硬边界 + 熔断阈值，`contracts v0.13.0` 起可解析）**：
 
@@ -184,6 +186,9 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds
 - 三个熔断阈值是**可选**字段（I-V36.P2 / ADR-046 D5）：缺键 / `null` ⇒ **未登记**
   （nil，`MissingCircuitThresholds()` 可判定）；契约与消费路径都**不补默认值**，
   显式 `0` 一律拒收（比例阈值写 0 = 一有亏损就熔断，与「停用」语义相反）。
+- **落库（2026-12-01）**：本族已可落 `risk.rule_defs` / `risk.rule_revisions`（`type CHECK` 已纳入该取值，
+  迁移可重放、旧四类行不受影响）；`POST /rules` 写入后读回的 params 里显式 `null` 仍在，四态判定在真库上验过，
+  判据见 `db-schema.md` §7.5。
 
 ### 审计读（viewer）—— ✅ 已实现（2026-10-25）
 

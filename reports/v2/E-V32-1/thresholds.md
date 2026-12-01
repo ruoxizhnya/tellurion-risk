@@ -64,6 +64,6 @@ go test ./internal/repoguard -run TestV2Evidence -v         →  exit code: 0（
 | 缺口 | 原因 | 重开条件 |
 |---|---|---|
 | 阈值集**校准**本身 | `I-V32.P6` 事件研究属 W2；无样本外证据不得登记白名单 | W2 产出 `reports/v2/E-V32-4/event-study.md` 后，把版本登记进白名单并在此表更新状态 |
-| 阈值**落库**（`risk.rule_*` 表） | DDL `CHECK (type IN (...))` 仍只列旧四类；任务单明列 `ddl.go` 禁改 | W2 立单改 DDL（新增两族取值 + 迁移三件套），并同步 `docs/db-schema.md` |
+| 阈值**落库**（`risk.rule_*` 表） | `overnight_budget` 不在 `type CHECK` 词表内 ⇒ 本族规则写不进库（2026-12-01 起 `parameter_bounds` 已纳入词表，但本族未纳入） | W2 立单按 `docs/db-schema.md` §4 的 `DO` 块模式放宽词表（新增本族取值），并同步 §7.5 |
 | 盘前作业 / 动作 / 缺数据降级执行 | `I-V32.P3`（orch）与 `I-V32.P4/P5`（core）不在本仓、不在 W1 | 由各自仓的任务单承接；本仓只提供阈值真相与启用闸门 |
 | 海外盘前可见性 | ADR-049 D5 已裁「未覆盖」（`ingest_time` 不冒充盘前可见） | 不重开，按 ADR 记录接受边界 |
