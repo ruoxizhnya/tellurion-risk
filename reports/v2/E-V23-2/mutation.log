@@ -1,0 +1,56 @@
+# E-V23-2 · 前视访问静态守卫的破坏验证（risk）
+
+- 守卫：`internal/repoguard/no_future_access_test.go`（`TestNoFutureAccess` + 自检腿 `TestNoFutureAccessSelfTest`）
+- 判据命令：`go test ./internal/repoguard -run TestNoFutureAccess -v`
+- 本仓判的前视类别：**风控判定路径的 FA-3 墙钟参与判定**（另有 FA-1/FA-2 未来下标/切片同判），
+  扫描范围 `internal/rule` + `internal/breaker` + `internal/event`（快照/黑名单规则、熔断降级、
+  风控事件时间线）。本仓当前 0 处命中、0 条白名单。
+
+## 1. 破坏方式（独立 worktree，不动共享工作树）
+
+```
+git worktree add --detach C:\Users\ruoxi\AppData\Local\Temp\wt-ev232-risk HEAD   # HEAD=def4a7a
+```
+
+在 worktree 的 `internal/rule/service.go` 末尾追加一段**真前视**（用墙钟代替决策时点判快照是否过期，
+回放历史时会放行当时尚未可知的快照）：
+
+```go
+// mutation probe：模拟「用墙钟判定快照是否过期」——回放历史时会放行未来才可知的快照
+func staleSnapshotProbeMutation(ts time.Time) bool { return time.Now().After(ts) }
+```
+
+## 2. 改坏后的失败证据
+
+```
+$ go test ./internal/repoguard -run TestNoFutureAccess -v
+=== RUN   TestNoFutureAccess
+    no_future_access_test.go:152: 前视静态守卫：扫描 16 个文件 / 138 个函数/方法/闭包，命中 1 处
+    no_future_access_test.go:170: FA-3 前视命中：internal/rule/service.go:460（函数 staleSnapshotProbeMutation）
+            FA-3 time.Now()
+--- FAIL: TestNoFutureAccess (0.01s)
+FAIL	tellurion-risk/internal/repoguard	0.057s
+FAIL
+exit code: 1（非 0，守卫真的红了）
+```
+
+## 3. 还原与哈希
+
+| 时点 | 文件 | SHA256 |
+|---|---|---|
+| 改动前 | `internal/rule/service.go` | `D35424B270AB9445405D2D81610C7098A3F56545A17028A82ACAD334FDED5FD4` |
+| `git checkout --` 还原后 | `internal/rule/service.go` | `D35424B270AB9445405D2D81610C7098A3F56545A17028A82ACAD334FDED5FD4` |
+
+两处 SHA256 **逐字节一致**（byte-identical）：还原是 `git checkout -- internal/rule/service.go`。
+
+## 4. 复绿
+
+```
+$ go test ./internal/repoguard -run TestNoFutureAccess
+ok  	tellurion-risk/internal/repoguard	0.065s
+exit code: 0（复绿）
+```
+
+## 5. 白名单
+
+无。判据范围内 0 命中（风控时间戳只作记录，未进入比较），因此没有豁免。
