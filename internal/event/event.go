@@ -49,7 +49,8 @@ func (e Event) Validate() error {
 	if len(e.Payload) > 0 && !json.Valid(e.Payload) {
 		return fmt.Errorf("%w: payload is not valid JSON", ErrInvalidParams)
 	}
-	return nil
+	// `payload.kind` 的审计事件（V-35.P6）在此收口：缺关键字段即拒，不留半截审计。
+	return e.validateAuditPayload()
 }
 
 // Record 是真正落库的一行：规范化后的字段 + 原始 JSON（审计原文）+ 接收时间

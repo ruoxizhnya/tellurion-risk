@@ -1,7 +1,7 @@
 ﻿---
 status: active
 last-verified: 2026-12-01
-verified-by: 2026-12-01 `RISK-V2-W2-BLACKLIST-REVIEW` 收口（risk 侧名单复核面：条目入库 + 申诉/审批/移除/历史 + `E-V31-4` 证据，`eee0e2f`，六字段见「## 二」；同批 core 三条腿挂起见「## 三 §3.1」）；此前：2026-12-01 `RISK-V2-W1-RULE-CONTRACT-EXT` 收口（risk 侧两族可选规则 `governance_blacklist` / `overnight_budget` + `E-V31-1`/`E-V32-1` 证据，`27fbc02`，六字段见「## 二」）；此前：2026-11-30 `RISK-EVENTS-COVERAGE` 重开条件复核（不成立：`tellurion:config/analysis-service.yaml:213` 仍 `events_enabled: false`，仓内无任何部署默认开的覆盖）；此前：2026-11-13 `RISK-CI-GATES` 施工收口（CI 起 `postgres:16` + 迁移步 + 覆盖率门 69，实测 total 74.6%；见 `completed-2026-11-13`）；此前：2026-11-13 五角审查档 4 立单（只立单不施工）——新立 `RISK-CI-GATES`；此前：2026-11-12 挂起任务处置批次（主任指令）——`RISK-RULE-SEED` ✅ 完成（启动时 seed 4 条出厂 `global` 规则；幂等 / 不覆盖人工改动 / 删除单条重启补回；空库真 PG + 真二进制 resolve 复现 `84a95d7d…`，见归档 §五）、`RISK-CREDENTIAL-PATH` ✅ 收口（与 core 侧同一证据批次，200/401/403，证据落 core 归档 `a916a51`）；`RISK-EVENTS-COVERAGE` 维持 ⏸（events_enabled 出厂 false）。此前： 2026-11-12 `X-DEP-BUMP-CONSUMERS` 回补 `govulncheck` 门（首轮 `c19634a` 只升 pin 未加门；本次补 CI 步并真做降版破坏验证，归档条目状态由「部分完成」改回 ✅）；W7 四单收口（`RISK-GRACEFUL-SHUTDOWN` / `RISK-PGDOWN-503` / `RISK-TEST-DSN-UNIFY` / `RISK-GOMOD-DIRECT`：代码 + 文档 + 破坏验证 + 真栈演练，原文与施工记录移入 archive）——此前 2026-11-11 全面审查 W7 台账立单（A5 授权）——新立 4 条六字段单（`RISK-GRACEFUL-SHUTDOWN` / `RISK-PGDOWN-503` / `RISK-TEST-DSN-UNIFY` / `RISK-GOMOD-DIRECT`），证据坐标引 ODR-069 / ODR-072（`tellurion-docs:docs/archive/odr/`）；本轮只立单不修复。此前 2026-11-11 新增 `RISK-CONTRACTS-SNAPSHOT-MIGRATION`（跨仓 ADR-040：`contracts/risk` 为形状唯一真相，本仓改别名引用，`Bundle`/`ParseBundle` 留本仓）；`QT-42` ✅ 订正（2026-11-10：正文「收口记录」早已判 ✅，标题漏改；四条未落项均在 ⑥ 边界外且由 CT-03 / SVC-CORE-RISK-RETIRE / 数值口径裁决 / `risk.limits` 遗留空表裁决关闭，本仓零代码改动）；`SVC-RISK-G3` 收口（2026-11-10：core `risk_manager.*` 读点 14→0、core 新增新旧限额逐字段对拍测试、真 PG + 真 risk 进程的告警回传跑出 `risk.risk_events` 真实行与 `monitor/alerts count:1`、停服后 outbox `failed/attempts=3` 不静默丢；本仓零代码改动）；`SVC-RISK-G4` 收口（2026-11-10：core 侧停服前后各一次真退出码，补齐 ⑤③）；`QT-74` 收口（2026-11-10：迁 contracts 由 CT-03、core 消费由 SVC-CORE-RISK-RETIRE 关掉，数值口径 1:1 零换算，`risk.limits` 遗留空表）；`SVC-RISK-G1` 收口（2026-11-10：Docker 引擎 29.8.0 起来后 `docker compose up --wait` EXIT=0、pg/risk 双 healthy，`/healthz` 200、`/readyz` 200，PG 停→503、恢复→200，翻 ✅）；QT-42 补丁 —— PG Store 审批跃迁修复（`updateRule` 先覆盖后插入）+ 首条真 PG 回归腿 `internal/pgstore/approve_pg_test.go`（2026-11-07，破坏验证真做真还原）；QT-80 施工 —— risk_events.actor 留痕（claims 取值 + 两条用例 + 破坏验证 + 真 PG 两条集成腿，2026-11-07 补齐后 ✅）；SVC-RISK-G4 施工（2026-11-07）—— 失败语义五类 / 超时重试口径 / monitor `configured` 判别位 / runbook / 本仓侧停服演练；此前 SVC-RISK-G0 完成（Dockerfile + deploy/compose + 默认 8089 与 TCP 探针）；**2026-11-10**：本机 PostgreSQL 16.15 @ `127.0.0.1:5432` 上补齐真 PG 腿（`internal/pgstore` 全量用例全 PASS、`go test ./...` 6 包 ok、runbook 的 psql 审计/熔断/表存在三条腿）；Docker/compose 腿随后（同日）补跑通过，见 `SVC-RISK-G1`
+verified-by: 2026-12-01 `RISK-V35-COOLDOWN-UNWIRED`（P0 缺陷登记：`NewFirewall`/`NewCooldownState`/`NewTurnoverBudget` 无生产构造点）与 `RISK-V36-SINGLE-EQUITY-GUARD`（跨仓依赖，文稿 `docs/requests/`）立单；同批落 `I-V35.P6` risk 侧审计腿（`internal/event` 增 `cooldown_freeze`/`cooldown_release`/`turnover_budget` 受校验载荷 + `TestCooldownAudit`，破坏验证=摘掉校验 ⇒ 红）；此前：2026-12-01 `RISK-V2-W2-BLACKLIST-REVIEW` 收口（risk 侧名单复核面：条目入库 + 申诉/审批/移除/历史 + `E-V31-4` 证据，`eee0e2f`，六字段见「## 二」；同批 core 三条腿挂起见「## 三 §3.1」）；此前：2026-12-01 `RISK-V2-W1-RULE-CONTRACT-EXT` 收口（risk 侧两族可选规则 `governance_blacklist` / `overnight_budget` + `E-V31-1`/`E-V32-1` 证据，`27fbc02`，六字段见「## 二」）；此前：2026-11-30 `RISK-EVENTS-COVERAGE` 重开条件复核（不成立：`tellurion:config/analysis-service.yaml:213` 仍 `events_enabled: false`，仓内无任何部署默认开的覆盖）；此前：2026-11-13 `RISK-CI-GATES` 施工收口（CI 起 `postgres:16` + 迁移步 + 覆盖率门 69，实测 total 74.6%；见 `completed-2026-11-13`）；此前：2026-11-13 五角审查档 4 立单（只立单不施工）——新立 `RISK-CI-GATES`；此前：2026-11-12 挂起任务处置批次（主任指令）——`RISK-RULE-SEED` ✅ 完成（启动时 seed 4 条出厂 `global` 规则；幂等 / 不覆盖人工改动 / 删除单条重启补回；空库真 PG + 真二进制 resolve 复现 `84a95d7d…`，见归档 §五）、`RISK-CREDENTIAL-PATH` ✅ 收口（与 core 侧同一证据批次，200/401/403，证据落 core 归档 `a916a51`）；`RISK-EVENTS-COVERAGE` 维持 ⏸（events_enabled 出厂 false）。此前： 2026-11-12 `X-DEP-BUMP-CONSUMERS` 回补 `govulncheck` 门（首轮 `c19634a` 只升 pin 未加门；本次补 CI 步并真做降版破坏验证，归档条目状态由「部分完成」改回 ✅）；W7 四单收口（`RISK-GRACEFUL-SHUTDOWN` / `RISK-PGDOWN-503` / `RISK-TEST-DSN-UNIFY` / `RISK-GOMOD-DIRECT`：代码 + 文档 + 破坏验证 + 真栈演练，原文与施工记录移入 archive）——此前 2026-11-11 全面审查 W7 台账立单（A5 授权）——新立 4 条六字段单（`RISK-GRACEFUL-SHUTDOWN` / `RISK-PGDOWN-503` / `RISK-TEST-DSN-UNIFY` / `RISK-GOMOD-DIRECT`），证据坐标引 ODR-069 / ODR-072（`tellurion-docs:docs/archive/odr/`）；本轮只立单不修复。此前 2026-11-11 新增 `RISK-CONTRACTS-SNAPSHOT-MIGRATION`（跨仓 ADR-040：`contracts/risk` 为形状唯一真相，本仓改别名引用，`Bundle`/`ParseBundle` 留本仓）；`QT-42` ✅ 订正（2026-11-10：正文「收口记录」早已判 ✅，标题漏改；四条未落项均在 ⑥ 边界外且由 CT-03 / SVC-CORE-RISK-RETIRE / 数值口径裁决 / `risk.limits` 遗留空表裁决关闭，本仓零代码改动）；`SVC-RISK-G3` 收口（2026-11-10：core `risk_manager.*` 读点 14→0、core 新增新旧限额逐字段对拍测试、真 PG + 真 risk 进程的告警回传跑出 `risk.risk_events` 真实行与 `monitor/alerts count:1`、停服后 outbox `failed/attempts=3` 不静默丢；本仓零代码改动）；`SVC-RISK-G4` 收口（2026-11-10：core 侧停服前后各一次真退出码，补齐 ⑤③）；`QT-74` 收口（2026-11-10：迁 contracts 由 CT-03、core 消费由 SVC-CORE-RISK-RETIRE 关掉，数值口径 1:1 零换算，`risk.limits` 遗留空表）；`SVC-RISK-G1` 收口（2026-11-10：Docker 引擎 29.8.0 起来后 `docker compose up --wait` EXIT=0、pg/risk 双 healthy，`/healthz` 200、`/readyz` 200，PG 停→503、恢复→200，翻 ✅）；QT-42 补丁 —— PG Store 审批跃迁修复（`updateRule` 先覆盖后插入）+ 首条真 PG 回归腿 `internal/pgstore/approve_pg_test.go`（2026-11-07，破坏验证真做真还原）；QT-80 施工 —— risk_events.actor 留痕（claims 取值 + 两条用例 + 破坏验证 + 真 PG 两条集成腿，2026-11-07 补齐后 ✅）；SVC-RISK-G4 施工（2026-11-07）—— 失败语义五类 / 超时重试口径 / monitor `configured` 判别位 / runbook / 本仓侧停服演练；此前 SVC-RISK-G0 完成（Dockerfile + deploy/compose + 默认 8089 与 TCP 探针）；**2026-11-10**：本机 PostgreSQL 16.15 @ `127.0.0.1:5432` 上补齐真 PG 腿（`internal/pgstore` 全量用例全 PASS、`go test ./...` 6 包 ok、runbook 的 psql 审计/熔断/表存在三条腿）；Docker/compose 腿随后（同日）补跑通过，见 `SVC-RISK-G1`
 completed-2026-12-01: `RISK-V2-W2-BLACKLIST-REVIEW` ✅（`eee0e2f`；V-31.P6 复核面：名单条目入库 + 申诉/审批/移除/历史 + 两表落库 + `E-V31-4` 证据，六字段原文见「## 二、v2.0 W1/W2 已收口」；同批三条 core 腿挂起，见「## 三」§3.1）
 completed-2026-12-01: `RISK-V2-W1-RULE-CONTRACT-EXT` ✅（`27fbc02`；risk 侧两族可选规则解析 + 参数词典 + `E-V31-1`/`E-V32-1` 证据，六字段原文见「## 二、v2.0 W1/W2 已收口」；三条未覆盖重开条件随条目登记）
 completed-2026-11-13: `RISK-CI-GATES` ✅（提交见 `git log --grep RISK-CI-GATES`；实测库侧 4 条 SKIP→PASS、覆盖率 74.6% → 门 69%），原文与施工记录在 `docs/archive/tasks-archive-2026-11.md`
@@ -18,6 +18,55 @@ completed-2026-11-11: `RISK-CONTRACTS-SNAPSHOT-MIGRATION` ✅（快照形状 / �
 ## 一、未做 / 挂起 / 外部依赖
 
 > 本节 = 本轮（2026-11-11）台账重整时登记的遗留边界。此前已收口单的正文与施工记录全部在归档文件里。
+
+### RISK-V35-COOLDOWN-UNWIRED · 冷静期 / 防火墙 / 换手预算在生产代码中无构造点（V-35 承诺当前不生效）[P0] ⛔
+
+- **① 目标**：让 V-35 的冷静期、防火墙与换手预算在**生产代码**里真的被装配、真的参与裁决；在此之前，不得以「库可用 / 用例通过」表述为「已生效」。
+- **② 上下文（发现于 2026-12-01，E-V35-3 落点核）**：原本以为只是「回测绕过冷静期」，实测是**两条路都没接**——`CooldownState` / `Firewall` / `TurnoverBudget` 只在定义处出现，没有任何装配点；`pkg/risk/manager.go` 无冷静期触发。这不是「未测试」，是「不存在」。
+- **判定口径（可复现，在 `tellurion` 仓根执行；输出只列定义处，无调用点）**：
+
+  ```
+  $ git grep -n -E "NewFirewall|NewCooldownState|CooldownConfig\{" -- '*.go' ':!*_test.go'
+  pkg/risk/cooldown.go:55:// NewCooldownState 构造状态机；配置不可用即失败。
+  pkg/risk/cooldown.go:56:func NewCooldownState(cfg CooldownConfig) (*CooldownState, error) {
+  pkg/risk/firewall.go:14://  1. `NewFirewall` 缺任何一道闸门的配置 ⇒ 装配失败（少一道门 ≠ 这道门放行）；
+  pkg/risk/firewall.go:52:// NewFirewall 装配防火墙；任何一道闸门配置不可用即失败。
+  pkg/risk/firewall.go:53:func NewFirewall(cfg FirewallConfig) (*Firewall, error) {
+  pkg/risk/firewall.go:57:	cooldown, err := NewCooldownState(cfg.Cooldown)   ← 定义内部调用
+  （此外无任何装配点）
+
+  $ git grep -n -E "Cooldown|Firewall" -- 'pkg/backtest/*.go'
+  （仅命中 qt30_state_machine_test.go / qt31_symbol_scope_test.go 里同名的 wasm i32 全局变量，与冷静期无关）
+
+  $ git grep -n -E "[Cc]ooldown|ConsecutiveLoss|Trigger" -- pkg/risk/manager.go
+  （无匹配）
+
+  $ git grep -n -E "NewTurnoverBudget|TurnoverBudget\{" -- '*.go' ':!*_test.go'
+  pkg/risk/turnover_budget.go:38:// NewTurnoverBudget 构造预算；`dailyFraction` 是日度换手上限（权益比例，(0,1]）。
+  pkg/risk/turnover_budget.go:39:func NewTurnoverBudget(dailyFraction float64) (*TurnoverBudget, error) {
+  （此外无任何装配点）
+  ```
+
+- **影响（哪些承诺落空）**：
+  - 冷静期（`I-V35.P1/P2`）：无构造点 ⇒ 连续止损后不会冻结，`CheckOpen` 永不执行；
+  - 回测同规则（`I-V35.P5`）：`pkg/backtest` 未接这两个类型，回测连「绕过」都谈不上——它从未走过这道闸；
+  - 换手预算（`I-V35.P3`）：无构造点 ⇒ 日度预算不约束任何下单；
+  - 因而 `E-V35-1`（`TestCooldown`）只证明库自洽、`E-V35-2` 只证明预算算法对，**均不代表线上生效**；`E-V35-3` 的对拍在当前状态下无意义（两侧同库、同进程）。
+- **③ 要求**：① 实盘装配：在 `tellurion` 的 live wiring 里构造 `Firewall` / `CooldownState` / `TurnoverBudget` 并接入 `CheckOrder` / 开仓路径；② 回测装配：`pkg/backtest/engine.go` 用**同一构造**接入（禁回测自建）；③ 对拍：`e2e/v2` 新增 `TestCooldownParity`（逐 tick 期望表；不一致须点名触发类型与发生在哪一侧）；④ 审计：本仓 `internal/event` 记冻结 / 解除 / 预算（`I-V35.P6`，2026-12-01 已落，见下条）。
+- **④ 约束与非目标**：不在本仓造「生效」证据；不改报文形状与状态词表；不引入墙钟（`Advance` 逻辑 tick 口径）。
+- **⑤ 验收**：构造点与触发点的 grep 由「零」变为「有且只在装配层」；`TestCooldownParity` 真跑（含到期边界同一答案）；破证：摘掉任一引擎的装配 ⇒ 该侧对拍红。
+- **⑥ 边界**：①②③归 `tellurion`（core）；④归本仓。
+- **重开条件**：`pkg/backtest` 释放后由主任通知，按 ①②③ 施工；在此之前本条保持 ⛔，任何「冷静期 / 预算已生效」的说法须以本条否定。
+
+### RISK-V36-SINGLE-EQUITY-GUARD · E-V36-4「risk 内不得重算净值 / 回撤」守卫须落 core 门禁 [P1] ⛔
+
+- **① 目标**：`E-V36-4`（`I-V36.P1`，ADR-048 D1/D2）建立可红的 `TestSingleEquitySource` 守卫：`pkg/risk/**` 出现「自行派生权益 / 回撤」即红。
+- **② 上下文**：判据归口在 core `internal/repoguard`（`go test ./internal/repoguard -run TestSingleEquitySource -v`，设计 §3 原文）；本仓 `internal/repoguard` 只有证据台账（`evidence_test.go`）与 `no_future_access_test.go`，无架构守卫族，且门禁文件归门禁维护者。**本仓不改 core 的 `internal/repoguard/**` 与 `docs/TASKS.md`**。
+- **③ 要求**：门禁维护者按 [`docs/requests/core-repoguard-single-equity-source.md`](requests/core-repoguard-single-equity-source.md) 施工（判什么 / 白名单与理由 / 行为侧用例已写全）；行为侧用例（注入 `Portfolio` 假实现返回 `Equity=0` ⇒ 必须拒绝）随该单在 core `pkg/risk` 落。
+- **④ 约束与非目标**：不新增 contracts 规则族；不得把 `ParameterBounds.MaxDrawdownLimit`（阈值）误判为实测回撤；白名单须「文件 + 行内形态」双限定。
+- **⑤ 验收**：`TestSingleEquitySource` 真实存在且能红（在 `pkg/risk/checkorder.go` 里把 `view.Equity` 换成本地累加 ⇒ 守卫红）；白名单内只读位形不得误报。
+- **⑥ 边界**：守卫与行为用例归 `tellurion`（core）；本仓只登记并提供消费侧事实（本仓不持有权益 / 回撤数据源）。
+- **重开条件**：门禁维护者接单并给出守卫文件路径；或 `E-V36-4` 在 core 台账被重新指派。
 
 ### RISK-EVENTS-COVERAGE · 事件回传链路（`risk_service.events_enabled`）未覆盖 [P2] ⏸
 
