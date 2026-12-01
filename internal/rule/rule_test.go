@@ -535,6 +535,9 @@ func TestMigrations_PinTheAdjudicatedShape(t *testing.T) {
 		// 且旧库走「先查约束定义、未含才在隐式事务里 drop+add」的可重放放宽块。
 		"CHECK (type IN ('position_sizing','stop_loss','regime','take_profit','parameter_bounds'))",
 		"pg_get_constraintdef(oid) LIKE '%parameter_bounds%'",
+		// 另两族落库（V-31.P2 / V-32.P2）：同一模式追加，词表补齐 v2 三族。
+		"'governance_blacklist','overnight_budget'",
+		"pg_get_constraintdef(oid) LIKE '%governance_blacklist%'",
 	}
 	for _, want := range required {
 		if !strings.Contains(all, want) {

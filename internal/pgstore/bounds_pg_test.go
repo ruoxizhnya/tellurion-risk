@@ -352,7 +352,8 @@ func assertTypeCheckDefinition(t *testing.T, ctx context.Context, db *sql.DB, ta
 	if count != 1 {
 		t.Fatalf("%s_type_check 条数 = %d, want 1", table, count)
 	}
-	for _, want := range []string{"'position_sizing'", "'stop_loss'", "'regime'", "'take_profit'", "'parameter_bounds'"} {
+	for _, want := range []string{"'position_sizing'", "'stop_loss'", "'regime'", "'take_profit'",
+		"'parameter_bounds'", "'governance_blacklist'", "'overnight_budget'"} {
 		if !strings.Contains(def, want) {
 			t.Fatalf("%s_type_check 缺 %s: %s", table, want, def)
 		}

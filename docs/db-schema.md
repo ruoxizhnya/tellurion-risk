@@ -29,8 +29,8 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
 - `rule_defs`：`PRIMARY KEY (rule_id)`；`CHECK (scope IN (...))` 与 Go 侧冻结枚举**同源**；
   `CHECK (type IN (...))` 是 Go 侧 `ruleTypes` 的**子集**——能解析 ≠ 能落库，词表外取值在库层就写不进（§7.5）；
   `CHECK ((status = 'active') = (active_revision IS NOT NULL))` —— 定义级 status 只表达「有没有生效 revision」。
-  **2026-12-01（`parameter_bounds` 落库）**：`type` 词表新增 `parameter_bounds`，旧四类取值与其它列语义一字未改；
-  `governance_blacklist` / `overnight_budget` 仍不在词表内（仍不可落 PG），见 §7.5。
+  **2026-12-01（v2 三族落库）**：`type` 词表新增 `parameter_bounds`、`governance_blacklist`、`overnight_budget`
+  （分两笔迁移、同 `DO` 块模式，见 §4），旧四类取值与其它列语义一字未改；词表现与 Go 侧 `ruleTypes` 七值**逐项一致**。
 - `rule_revisions`：`PRIMARY KEY (rule_id, revision)` + `UNIQUE (rule_id, version_hash)`；
   `CHECK ((status IN ('approved','active','deprecated')) = (approved_at IS NOT NULL))` —— 未批准过的 revision 不得带批准时间。
 - `audit_logs`：`seq BIGSERIAL PRIMARY KEY`；`action CHECK IN ('create','update','approve','deprecate')`；**不设更新路径**（只追加）。
@@ -277,16 +277,21 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
 
 **落库现状（2026-12-01 更新，逐族列，不再笼统写「三族」）**：
 
-- `parameter_bounds`：**已可落 PG**。`risk.rule_defs.type` / `risk.rule_revisions.type` 的 `CHECK`
-  已纳入该取值（`internal/rule/ddl.go` 两条 `DO $$ … $$` 迁移，可重放、旧四类行不受影响，
-  写法见 §4）；真库判据（写 → 读回 → `MissingCircuitThresholds()` 四态：缺键 / `null` / 部分登记 / 全部登记）
-  见 `internal/pgstore/bounds_pg_test.go`。
-- `governance_blacklist` / `overnight_budget`：**仍不可落** `risk.rule_*` 表——两处 `type CHECK` 未纳入这两个取值
-  （内存 Store 与快照读路径可用）。重开 = 各自立单按 §4 的 `DO` 块模式放宽词表并同步本节；
-  `overnight_budget` 另有前置：校准白名单为空时 `ValidateForActivation` 恒拒（属预期，见 §7.5 判定 3）。
-- 名单**条目**入库表已于 2026-12-01 落地（`risk.blacklist_entries` + `risk.blacklist_reviews`，见 §1；
-  `RISK-V2-W2-BLACKLIST-REVIEW`），与「`governance_blacklist` **规则**能否落 `risk.rule_*`」是两件事，
-  不要因为条目表在而认为该族规则已可落库。
+- **三族都已在 `type` 词表内、都能落 `risk.rule_*`**（`parameter_bounds` / `governance_blacklist` /
+  `overnight_budget`；两笔 `DO $$ … $$` 迁移，可重放、旧行不受影响，写法见 §4）。
+- **库侧不缺列**：三族的内容全在 `rule_revisions.params` JSONB 里（硬边界 + 熔断阈值 / 名单寻址四字段 /
+  阈值集与降级姿态）；名单**条目**另有 `risk.blacklist_entries` + `risk.blacklist_reviews`（§1）。本单未新增列，
+  也不塞没有写入方认领的列。
+- `parameter_bounds` 判据：写 → 读回 → `MissingCircuitThresholds()` 四态（缺键 / `null` / 部分登记 / 全部登记），
+  真库腿 `internal/pgstore/bounds_pg_test.go`。
+- `governance_blacklist` / `overnight_budget` 判据：写入 → 读回 → 家族解析函数逐字段对拍；被词典拒的参数不落行；
+  `overnight_budget` 另证「能存 ≠ 能启用」（未校准阈值集 `ValidateForActivation` 仍拒）。
+  真库腿 `internal/pgstore/families_pg_test.go`。
+- **仍未覆盖（不在落库面，如实登记）**：
+  ① `overnight_budget` 的启用闸门 `ValidateForActivation` 目前**只有规则层函数与单测**，`approve` 路径**尚未调用它**
+  ——今天把一个未校准阈值集 approve 成 active 不会被这道闸拦住；重开 = 立单把闸门接到 approve / 激活路径
+  （本单只管落库，不顺手改状态机）。
+  ② 名单版本内容寻址与 `list_id` 列见下一条。
 - **`list_id` 列挂起（属 `I-V31.P3/P5`，不在本轮）**：`risk.blacklist_entries` 今天没有 `list_id` /
   `list_version_hash` 列，`ListVersion` / `VerifyListVersion` 把**整张表**当作一份名单派生 hash。
   `list_id` 与内容自校验的关系是**半耦合**：hash 帧里不含 `list_id`（`contracts/risk.BlacklistList.Hash()`

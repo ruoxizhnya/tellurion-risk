@@ -155,15 +155,19 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds
 | | `conservative_default` | string | 缺数据降级姿态（缺省 `halt`） | 枚举 `{degrade, halt}` | ❌ |
 
 - 两族是**可选**规则：至多一条/类/scope；旧四类的「各恰好一条」不受影响（`ValidateScope` 语义不变）。
-- 未知键 / 缺内容寻址字段 / 格式不符 / `as_of` 为未来 → `400 invalid_params`（`ParseGovernanceListParams`）。
-- `overnight_budget` 的阈值集未校准时**拒绝启用**（`ValidateForActivation` → `400 invalid_params`）：
-  今天的校准白名单为空，属预期行为；见 `reports/v2/E-V32-1/thresholds.md`。
+- 未知键 / 缺内容寻址字段 / 格式不符 → `400 invalid_params`（`params.go` 词典，写入路径已生效）。
+- `as_of` 为未来的判定在 `ParseGovernanceListParams(raw, now)`（时钟显式传入，保持词典纯判定）：
+  **规则写入/审批路径尚未调用它**，所以 `POST /rules` 今天能存下未来 `as_of`；判定留给消费方/启用方。
+  属登记缺口（不静默），重开 = 立单把家族解析接到写入或启用路径；在此之前不得声称「未来名单写不进来」。
+- `overnight_budget` 的阈值集未校准时**拒绝启用**（`ValidateForActivation` 返回 `ErrInvalidParams`）：
+  该闸门同样**只在规则层与单测里生效**，`approve` 路径尚未接线；校准白名单今天为空（`reports/v2/E-V32-1/thresholds.md`）。
+  重开 = 立单把闸门接到 approve / 激活路径。
 - `list_version_hash` 的**内容编码只有一份**（`contracts v0.13.0` 的 `risk.BlacklistList.Hash()`）：
   本仓写入/校验走 `BlacklistService.ListVersion` / `VerifyListVersion`，不再只做 64 位小写格式检查 —
   格式对、内容对不上（`ErrBlacklistHashMismatch`）同样是坏数据。
-- **落库现状（2026-12-01 更新，逐族列）**：本节两族（`governance_blacklist` / `overnight_budget`）**仍不可落**
-  `risk.rule_*` 表（DDL `type CHECK` 未纳入这两个取值；内存 Store 与快照读路径可用）——重开 = 各自立单放宽词表，
-  写法与判据见 `db-schema.md` §4 / §7.5；下文第三族 `parameter_bounds` 已于同日可落库。
+- **落库（2026-12-01）**：本节两族**已可落** `risk.rule_*` 表（`type CHECK` 已纳入这两个取值；
+  库侧不缺列，params 全在 JSONB）；判据与「能存 ≠ 能启用」的证据见 `db-schema.md` §7.5 与
+  `internal/pgstore/families_pg_test.go`。
 
 **v2 第三族 `parameter_bounds`（硬边界 + 熔断阈值，`contracts v0.13.0` 起可解析）**：
 

@@ -186,6 +186,48 @@ var migrationStatements = []string{
 		END IF;
 	END
 	$$`,
+
+	// governance_blacklist / overnight_budget 纳入 `type CHECK`（V-31.P2 / V-32.P2 的落库面，2026-12-01）：
+	// 与上面两条 parameter_bounds 迁移同模式（只前滚：不改已合并的迁移与更早的 CREATE TABLE，
+	// 靠新的 DO 块把旧库与空库都收敛到同一形状）。
+	//
+	// 库侧**不缺列**：两族的 params（名单寻址字段 `list_id`/`list_version_hash`/`as_of`/`source_policy`，
+	// 阈值集的 `threshold_set_version`/乘数/`conservative_default`）都装在 `rule_revisions.params` JSONB 里；
+	// 名单条目本身另有 `risk.blacklist_entries`。所以这里只放宽词表，不新增列
+	// （不塞没有写入方认领的列：`list_id` 列归 `I-V31.P3/P5`，见 docs/db-schema.md §7.5）。
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conrelid = 'risk.rule_defs'::regclass
+			  AND conname = 'rule_defs_type_check'
+			  AND pg_get_constraintdef(oid) LIKE '%governance_blacklist%'
+			  AND pg_get_constraintdef(oid) LIKE '%overnight_budget%'
+		) THEN
+			ALTER TABLE risk.rule_defs DROP CONSTRAINT IF EXISTS rule_defs_type_check;
+			ALTER TABLE risk.rule_defs ADD CONSTRAINT rule_defs_type_check
+				CHECK (type IN ('position_sizing','stop_loss','regime','take_profit','parameter_bounds',
+				                'governance_blacklist','overnight_budget'));
+		END IF;
+	END
+	$$`,
+
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conrelid = 'risk.rule_revisions'::regclass
+			  AND conname = 'rule_revisions_type_check'
+			  AND pg_get_constraintdef(oid) LIKE '%governance_blacklist%'
+			  AND pg_get_constraintdef(oid) LIKE '%overnight_budget%'
+		) THEN
+			ALTER TABLE risk.rule_revisions DROP CONSTRAINT IF EXISTS rule_revisions_type_check;
+			ALTER TABLE risk.rule_revisions ADD CONSTRAINT rule_revisions_type_check
+				CHECK (type IN ('position_sizing','stop_loss','regime','take_profit','parameter_bounds',
+				                'governance_blacklist','overnight_budget'));
+		END IF;
+	END
+	$$`,
 }
 
 // Migrations 返回迁移语句的副本（调用方不能改到内部数组）。
