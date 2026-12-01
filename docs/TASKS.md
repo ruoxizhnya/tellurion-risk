@@ -62,7 +62,7 @@ completed-2026-11-11: `RISK-CONTRACTS-SNAPSHOT-MIGRATION` ✅（快照形状 / �
 
 - **① 目标**：`E-V36-4`（`I-V36.P1`，ADR-048 D1/D2）建立可红的 `TestSingleEquitySource` 守卫：`pkg/risk/**` 出现「自行派生权益 / 回撤」即红。
 - **② 上下文**：判据归口在 core `internal/repoguard`（`go test ./internal/repoguard -run TestSingleEquitySource -v`，设计 §3 原文）；本仓 `internal/repoguard` 只有证据台账（`evidence_test.go`）与 `no_future_access_test.go`，无架构守卫族，且门禁文件归门禁维护者。**本仓不改 core 的 `internal/repoguard/**` 与 `docs/TASKS.md`**。
-- **③ 要求**：门禁维护者按 [`docs/requests/core-repoguard-single-equity-source.md`](requests/core-repoguard-single-equity-source.md) 施工（判什么 / 白名单与理由 / 行为侧用例已写全）；行为侧用例（注入 `Portfolio` 假实现返回 `Equity=0` ⇒ 必须拒绝）随该单在 core `pkg/risk` 落。
+- **③ 要求**：门禁维护者按 [`docs/requests/core-repoguard-single-equity-source.md`](requests/core-repoguard-single-equity-source.md) 施工（判什么 / 白名单与理由 / 行为侧用例已写全）；**同文稿第二条**附带 `TestV2Evidence` 的 R-F 误报：`v2ParseCoverage` 按整行收 E-ID，正文里写 `reports/v2/<E-ID>/…` 证据路径会被数成二次登记（门禁在惩罚正确写法），需改为只认行首登记条目，附正负反判据；行为侧用例（注入 `Portfolio` 假实现返回 `Equity=0` ⇒ 必须拒绝）随该单在 core `pkg/risk` 落。
 - **④ 约束与非目标**：不新增 contracts 规则族；不得把 `ParameterBounds.MaxDrawdownLimit`（阈值）误判为实测回撤；白名单须「文件 + 行内形态」双限定。
 - **⑤ 验收**：`TestSingleEquitySource` 真实存在且能红（在 `pkg/risk/checkorder.go` 里把 `view.Equity` 换成本地累加 ⇒ 守卫红）；白名单内只读位形不得误报。
 - **⑥ 边界**：守卫与行为用例归 `tellurion`（core）；本仓只登记并提供消费侧事实（本仓不持有权益 / 回撤数据源）。

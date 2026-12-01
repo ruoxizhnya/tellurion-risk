@@ -51,3 +51,74 @@ $ go test ./pkg/risk -run 'TestSingleEquitySourceBehavior' -v     # 行为侧
 - 不改 `internal/repoguard/**` 的既有规则语义；本单只新增一条；
 - 不新增 contracts 规则族（`I-V36.P2` 的阈值字段在 `parameter_bounds` 内，不属本条）；
 - 本仓（tellurion-risk）只提供消费侧事实：本仓代码不持有权益/回撤数据源，故守卫范围不含本仓。
+
+---
+
+# 第二条：`v2ParseCoverage` 把正文里的 E-ID 目录名当登记（R-F 误报）
+
+> 与上一条同批提出，但它**不是 E-V36-4 的一部分**，而是 `TestV2Evidence` 自身的缺陷。发现于 2026-12-01，由 `f8fb696` 触发门禁红时定位。
+
+## 现象
+
+`TestV2Evidence` 报：
+
+```
+v2_evidence_test.go:131: R-F 失败：E-V36-1 在同一个文件 w2-event-kernel-parity.md 里登记了两次 —— 一条 E-ID 只允许一条登记
+```
+
+但该文件里**只有一条** `E-V36-1` 登记条目。第二次计数来自条目正文里的一句引用：
+
+```
+……复开实测详见 `reports/v2/E-V36-1/mutation.log` 的「复开实测」节
+```
+
+## 根因
+
+`core:internal/repoguard/v2_evidence_test.go:279`（`v2ParseCoverage` 的 `[R]/[Q]` 段，非 `none` 分支）：
+
+```go
+if id := v2EIDPattern.FindString(line); id != "" {
+    products = append(products, id)
+}
+```
+
+**整行任意位置**命中 E-ID 就算一次登记，不要求行首是条目、也不区分「指向证据的路径」与「登记条目」。后果：门禁在惩罚正确的写法——写证据路径反而是唯一会被抓的写法，而把它删掉（像我这次临时改成「本条对应证据目录的 `mutation.log`」）只是为了消红，不是更好的文档。
+
+同类风险：`[T]` 段（`:283`）同样按整行匹配；正文、注释、续行、代码块内提到任何 E-ID 都会被计数。
+
+## 应改成什么
+
+只认**行首的登记条目**，或显式的登记块：
+
+- `[R]/[Q]` 段：行首匹配 `-` / `*`（可选 `[R]`/`[Q]` 前缀）**且**截至第一个 `：` 或 `—` 之前含 E-ID ⇒ 计一条；续行、正文、注释、代码块、路径一律不计；
+- `[T]` 段：同上口径（条目以 `-`/`*` 开头，或该文件约定的表格行首列）；
+- 「路径里带 E-ID」（`reports/v2/E-V36-1/…`、`docs/…/E-V33-3.md`）在任何段落都**不算登记**。
+
+## 反判据（正负都要）
+
+负例（必须**绿**，否则说明仍在惩罚正确写法）：
+
+1. 同一登记文件的正文/续行/注释/代码块里出现 `reports/v2/E-V36-1/mutation.log`、`` `E-V33-3` `` 等路径或行内引用 ⇒ 登记计数不变；
+2. `none` 声明的理由段落里点名 E-ID ⇒ 仍算理由，不算条目（现有 `:271-278` 的分支要保持）；
+3. 单条登记条目跨多行（续行写证据）⇒ 只计一条。
+
+正例（必须**红**，证明门禁仍有分辨力）：
+
+1. 同一文件出现两条 `- E-V36-1 …` 条目 ⇒ 红（R-F 同文件重复）；
+2. 两个登记文件各写一条同一 E-ID ⇒ 红（R-F 跨文件重复，行为不得回退）；
+3. 把条目行改成不带 `-`/`*` 的纯文本（模拟"漏登记"）⇒ 该 E-ID 变为未登记，由 R-D/R-B 报缺，而不是被静默算作已登记。
+
+## 判据
+
+```
+$ go test ./internal/repoguard -run TestV2Evidence -count=1                    # 现状（含本仓文档）应绿
+$ go test ./internal/repoguard -run TestV2EvidenceParserCounting -count=1     # 新增：直接喂构造文本给 v2ParseCoverage
+```
+
+`TestV2EvidenceParserCounting` 用**纯字符串夹具**（不落盘）覆盖上面 3+3 条，避免用真实文档当唯一证据。
+
+## 边界
+
+- 只改解析/计数口径，不改 E-ID 词表、不改 R-B/R-C/R-D 语义；
+- 改完后本仓可以**把证据路径写回正文**（我这次为消红做的改写应可回退，回退时同步把 `w2-event-kernel-parity.md` 的那句恢复成完整路径）。
+
