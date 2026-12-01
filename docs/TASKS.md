@@ -76,6 +76,26 @@ completed-2026-11-11: `RISK-CONTRACTS-SNAPSHOT-MIGRATION` ✅（快照形状 / �
     ③ `Firewall` 四闸门与 `TurnoverBudget` 仍无生产构造点（本条 ①② 只覆盖了冷静期）。
 - **收口判据（更新）**：`NewLiveEngine` 出现且只在生产装配层构造；`TurnoverBudget` / `Firewall` 同；
   冷静期窗口进 provenance 且能被 run spec 覆写；届时本条移入归档。
+- **2026-12-01 收口（能力已建、生产未生效；本条保持 ⛔）**：
+  - **已建（core `tellurion`）**：`pkg/trading.NewWiredLiveEngine` 是 `LiveEngine` 的**唯一生产构造入口**——
+    缺 `CooldownStore` / `CooldownTriggerPolicy` / 权益口径 / 持久化 `Scope` / 交易时钟任一即**构造失败**
+    （不返回半接线引擎）；内部固定走 `risk.NewPersistentCooldownController`（落库）并在构造时
+    `pc.Restore(ctx, asOf)`（读不到库里的冷却行就不许开市）；权益改为 `func() (float64, error)`，
+    取不到即上报「判据未执行，冷却未生效」并**不观测**（不用 0 / 上次值 / 初始资金顶替）。
+    守卫 `internal/repoguard.TestLiveEngineOnlyBuiltThroughWiredConstructor`：生产代码直接调
+    `NewLiveEngine(` 即红（唯一豁免是那个入口自己）。
+  - **口径写死**：`Broker.GetAccountBalance` 的契约改为「**账户总权益**（现金 + 持仓市值）的点值」，
+    判据分母取「处理该笔止损成交那一刻」的读数，不是曲线、不是可用资金、不是初始资金
+    （与回测侧 `pkg/backtest` 的分母同源）。
+  - **仍未满足（为何不标 ✅）**：① `LiveEngine` 在 core 全仓**零生产构造点**，真实实盘链是
+    `trading.LiveTrader` + `cmd/analysis.ExecutionHandler`；② 那条链**没有成交回报流**，所以
+    「止损成交 → 已实现盈亏」在真实路径上不产生 —— 冷静期、熔断、换手预算三道门在真实链上**不可达**
+    （不是没接线，是缺数据面）；③ `Firewall` / `TurnoverBudget` 仍无生产构造点。
+    ①②已单独立账：core `docs/TASKS.md` 的 `CORE-V2-W5-LIVE-FILL-FEED`（**明确写了本条不得以
+    「LiveEngine 已接冷却」为由关闭**）。
+  - **重开条件（本条）**：CORE-V2-W5-LIVE-FILL-FEED 的成交回报流落地，且真实栈能读到
+    `quant.risk_cooldown_state` 的生产写入行（active / 已解除）；届时再把 `Firewall` / `TurnoverBudget`
+    与冷却一起接在同一个成交回报点上。
 
 ### RISK-V36-SINGLE-EQUITY-GUARD · E-V36-4「risk 内不得重算净值 / 回撤」守卫须落 core 门禁 [P1] ✅ 2026-12-01
 
