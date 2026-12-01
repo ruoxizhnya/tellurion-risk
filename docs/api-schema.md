@@ -188,6 +188,7 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds
 | | `max_drawdown_limit` | float | 最大回撤熔断阈值 | `(0, 1]` | ❌ |
 | | `daily_loss_limit` | float | 单日亏损熔断阈值 | `(0, 1]` | ❌ |
 | | `consecutive_loss_limit` | int | 连续亏损笔数阈值 | `>= 1` | ❌ |
+| | `participation_cap` | float | 单笔参与率上限（占**当日成交量**的比例，流动性门 I-V34 的上限来源） | `(0, 1]` | ❌ |
 
 - 本族**不进** `paramsByType`：键集 / 必填 / 取值域由 `contracts/risk.ParseParameterBounds`
   唯一裁定（strict 解码，未知键 fail-closed），本仓不抄第二份——两份域差一点就会变成
@@ -195,6 +196,11 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds
 - 三个熔断阈值是**可选**字段（I-V36.P2 / ADR-046 D5）：缺键 / `null` ⇒ **未登记**
   （nil，`MissingCircuitThresholds()` 可判定）；契约与消费路径都**不补默认值**，
   显式 `0` 一律拒收（比例阈值写 0 = 一有亏损就熔断，与「停用」语义相反）。
+- `participation_cap` 是流动性门的上限登记（I-V34.P6，2026-12-01）：缺键 / `null` ⇒
+  **未登记**（`LiquidityParamsOf` 的 `ParticipationCap` 为 nil、`Missing` 点名），门**不在
+  适用集**、不 503，也**不许**读成 0 或「参与率无限」；显式 `0` / 负 / NaN / Inf / `>1`
+  在写侧（装配期）一律 `400 invalid_params`。治理面的机器可读登记表是
+  `rule.LiquidityParamSpecs()`，与契约的域由 `TestLiquidityParams` 逐边界对拍。
 - **落库（2026-12-01）**：本族已可落 `risk.rule_defs` / `risk.rule_revisions`（`type CHECK` 已纳入该取值，
   迁移可重放、旧四类行不受影响）；`POST /rules` 写入后读回的 params 里显式 `null` 仍在，四态判定在真库上验过，
   判据见 `db-schema.md` §7.5。

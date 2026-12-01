@@ -287,6 +287,10 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
    由 `contracts/risk.ParseParameterBounds` 唯一裁定（`internal/rule/bounds.go` 委托调用）。
    缺键 / `null` ⇒ 未登记（nil，`MissingCircuitThresholds()` 可判定），消费路径**不补默认值**；
    显式 `0` 拒收（比例阈值写 0 = 一有亏损就熔断，与「停用」相反）。
+   流动性上限 `participation_cap` 同口径（I-V34.P6）：缺键 / `null` ⇒ `LiquidityParamsOf`
+   的 `ParticipationCap` 为 nil、`Missing` 点名，门不在适用集，**未登记 ≠ 0、≠ 参与率无限**；
+   显式 `0` / 负 / NaN / Inf / `>1` 写侧拒。治理面登记表 `rule.LiquidityParamSpecs()`
+   与契约域由 `TestLiquidityParams` 逐边界对拍。
 
 **落库现状（2026-12-01 更新，逐族列，不再笼统写「三族」）**：
 
@@ -296,7 +300,7 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
   阈值集与降级姿态）；名单**条目**另有 `risk.blacklist_entries` + `risk.blacklist_reviews`（§1）。本单未新增列，
   也不塞没有写入方认领的列。
 - `parameter_bounds` 判据：写 → 读回 → `MissingCircuitThresholds()` 四态（缺键 / `null` / 部分登记 / 全部登记），
-  真库腿 `internal/pgstore/bounds_pg_test.go`。
+  真库腿 `internal/pgstore/bounds_pg_test.go`；流动性上限三态与域由 `TestLiquidityParams` 覆盖。
 - `governance_blacklist` / `overnight_budget` 判据：写入 → 读回 → 家族解析函数逐字段对拍；被词典拒的参数不落行；
   `overnight_budget` 另证「能存 ≠ 能启用」（未校准阈值集 `ValidateForActivation` 仍拒）。
   真库腿 `internal/pgstore/families_pg_test.go`。
