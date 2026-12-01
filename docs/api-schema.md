@@ -248,7 +248,12 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds
 > - 申诉 `{"reason"}` → `201 {seq, symbol, kind:"appeal", status:"pending", reason, actor, at}`；
 > - 审批 `{}` → `200 {…, status:"approved", decided_by, decided_at}`；
 > - 移除 `{"reason","approval_seq"}` → `200 {seq, symbol, kind:"removal", status:"applied", approval_seq, actor, decided_by, at, decided_at}`；
-> - 历史 → `{symbol, reviews:[…], count}`。
+> - 历史 → `{symbol, reviews:[{seq, list_id, symbol, kind, status, reason, entry_announce_time?, actor, decided_by, at, decided_at?, entry_state}], count}`。
+>   `entry_state` 回答「这条留痕对应的条目今天是什么状况」（`I-V31.P3` 摘外键后的配套，留痕自带
+>   `list_id` / `symbol` / `entry_announce_time` 快照，不靠读的人猜）：
+>   `current`（条目仍是那一次且 active）/ `removed`（条目已被移除）/ `rebuilt`（同名单同 symbol 又有条目
+>   但公告时刻不同 ⇒ 旧申诉不被新条目认领）/ `absent`（条目已不在，历史照读、**不报错**）/
+>   `unknown`（迁移前留痕无公告时刻快照，不臆测）。
 >
 > 失败语义（**拒收即不落库**，事务回滚、条目状态与历史都不变）：
 > - 缺理由 / 缺 `approval_seq` / 非法 `seq` / 未知字段 → `400 invalid_params`；
@@ -260,6 +265,9 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds
 > ③ **actor 不由请求体自报**——一律取鉴权 claims。由此在 `AUTH_INSECURE_EXPOSURE=loopback-published`
 > 的第 3 态（所有调用方 actor 恒为 `open-access`）下，四眼原则会让审批恒 409：那是**显式开放鉴权**的
 > 已知代价，不是缺陷；要复核就必须配 `JWT_SECRET`。
+> ④ **留痕自带归属快照**——`blacklist_reviews` 不再外键引用条目表（复合主键后 symbol 单独不唯一，
+> 且审计留痕不该被条目生命周期约束），`list_id` / `symbol` / `entry_announce_time` 由留痕自己记；
+> 条目被移除或重建后，历史仍指回原来那次，状态读成 `removed` / `rebuilt` / `absent` / `unknown`，不报错。
 >
 > 不在本组端点里的事：名单条目的产生（盘前扫描 / 事件源 → `BlacklistService.UpsertEntry`，`I-V31.P3`；
 > 入库时**公告时间必填且不得为未来**）、命中拦截（core `pkg/risk`，`I-V31.P4`）、

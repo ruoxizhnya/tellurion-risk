@@ -48,18 +48,52 @@ const DefaultBlacklistListID = "default"
 // `ApprovalSeq` 只在 removal 上有值，指向作为审批依据的申诉行；这让「移除是否有审批」
 // 成为可审计的引用关系，而不是一个自报的布尔位。
 type BlacklistReview struct {
-	Seq         int64     `json:"seq"`
-	Symbol      string    `json:"symbol"`
-	Kind        string    `json:"kind"`
-	Status      string    `json:"status"`
-	Reason      string    `json:"reason"`
-	ApprovalSeq int64     `json:"approval_seq,omitempty"`
-	Actor       string    `json:"actor,omitempty"`
-	DecidedBy   string    `json:"decided_by,omitempty"`
-	At          time.Time `json:"at"`
+	Seq int64 `json:"seq"`
+	// ListID / Symbol 是**留痕自带的快照**：`blacklist_reviews` 不再外键引用条目表
+	// （复合主键后 symbol 单独不唯一，且留痕是审计记录不该被条目生命周期约束），
+	// 所以「这条留痕说的是哪份名单的哪个标的」必须由留痕自己回答，不能靠读的人去猜。
+	ListID string `json:"list_id"`
+	Symbol string `json:"symbol"`
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+	// EntryAnnounceTime 是申诉/移除发生时**那一次条目**的公告时刻快照（条目身份的时间戳）。
+	// 条目被移除后用同一 symbol 重建时，新条目的 announce_time 不同 ⇒ 历史能认出
+	// 「这条留痕属于上一次条目」，不会把旧申诉认领给新条目。
+	// 迁移前的历史留痕为 nil（当时没有这份快照）：读时状态是 unknown，不臆测归属。
+	EntryAnnounceTime *time.Time `json:"entry_announce_time,omitempty"`
+	ApprovalSeq       int64      `json:"approval_seq,omitempty"`
+	Actor             string     `json:"actor,omitempty"`
+	DecidedBy         string     `json:"decided_by,omitempty"`
+	At                time.Time  `json:"at"`
 	// DecidedAt 是审批 / 执行时刻（申诉提交时为空）。与 At 分开是为了让
 	// 「什么时候提的」与「什么时候批的」都可审计，迟批不会被写成提批同刻。
 	DecidedAt *time.Time `json:"decided_at,omitempty"`
+}
+
+// BlacklistReviewEntryState 说明「这条留痕对应的条目今天是什么状况」。
+//
+// 摘掉外键后，读历史的人必须能分清三种情况，而不是自己去猜：条目还在且就是那一次 /
+// 条目已被移除 / 条目已被移除后又用同一 symbol 重建（旧留痕不该被新条目认领）。
+type BlacklistReviewEntryState string
+
+const (
+	// ReviewEntryCurrent：当前条目就是这条留痕对应的那一次（announce_time 一致且仍 active）。
+	ReviewEntryCurrent BlacklistReviewEntryState = "current"
+	// ReviewEntryRemoved：条目仍在，但已被复核流程 removed。
+	ReviewEntryRemoved BlacklistReviewEntryState = "removed"
+	// ReviewEntryRebuilt：同名单同 symbol 又有条目，但公告时刻不同 ⇒ 已被移除后重建。
+	ReviewEntryRebuilt BlacklistReviewEntryState = "rebuilt"
+	// ReviewEntryAbsent：条目已不在库里（不报错：留痕是历史，历史不随条目消失）。
+	ReviewEntryAbsent BlacklistReviewEntryState = "absent"
+	// ReviewEntryUnknown：迁移前留痕没有公告时刻快照，无法判定归属（不臆测）。
+	ReviewEntryUnknown BlacklistReviewEntryState = "unknown"
+)
+
+// BlacklistReviewView 是读历史时的留痕 + 条目现状判定。
+type BlacklistReviewView struct {
+	BlacklistReview
+	EntryState BlacklistReviewEntryState `json:"entry_state"`
 }
 
 // BlacklistStore 是名单条目与复核留痕的持久化端口。PG 实现见 internal/pgstore。
@@ -75,10 +109,10 @@ type BlacklistStore interface {
 	ListBlacklistEntries(ctx context.Context, listID string) ([]BlacklistEntry, error)
 	// AppendBlacklistReview 追加一条留痕并返回序号（全局单调，历史按它排序）。
 	AppendBlacklistReview(ctx context.Context, rec BlacklistReview) (int64, error)
-	GetBlacklistReview(ctx context.Context, symbol string, seq int64) (BlacklistReview, error)
+	GetBlacklistReview(ctx context.Context, listID, symbol string, seq int64) (BlacklistReview, error)
 	// PutBlacklistReview 只做状态跃迁写回（pending → approved）；内容字段不得改写。
 	PutBlacklistReview(ctx context.Context, rec BlacklistReview) error
-	ListBlacklistReviews(ctx context.Context, symbol string) ([]BlacklistReview, error)
+	ListBlacklistReviews(ctx context.Context, listID, symbol string) ([]BlacklistReview, error)
 	Tx(ctx context.Context, fn func(BlacklistStore) error) error
 }
 
@@ -152,16 +186,16 @@ func (t memoryBlacklistTx) AppendBlacklistReview(_ context.Context, rec Blacklis
 	return t.m.appendReview(rec)
 }
 
-func (t memoryBlacklistTx) GetBlacklistReview(_ context.Context, symbol string, seq int64) (BlacklistReview, error) {
-	return t.m.getReview(symbol, seq)
+func (t memoryBlacklistTx) GetBlacklistReview(_ context.Context, listID, symbol string, seq int64) (BlacklistReview, error) {
+	return t.m.getReview(listID, symbol, seq)
 }
 
 func (t memoryBlacklistTx) PutBlacklistReview(_ context.Context, rec BlacklistReview) error {
 	return t.m.putReview(rec)
 }
 
-func (t memoryBlacklistTx) ListBlacklistReviews(_ context.Context, symbol string) ([]BlacklistReview, error) {
-	return t.m.listReviews(symbol), nil
+func (t memoryBlacklistTx) ListBlacklistReviews(_ context.Context, listID, symbol string) ([]BlacklistReview, error) {
+	return t.m.listReviews(listID, symbol), nil
 }
 
 func (t memoryBlacklistTx) ListBlacklistEntries(_ context.Context, listID string) ([]BlacklistEntry, error) {
@@ -186,32 +220,34 @@ func (m *MemoryBlacklistStore) putEntry(listID string, entry BlacklistEntry) {
 func (m *MemoryBlacklistStore) appendReview(rec BlacklistReview) (int64, error) {
 	m.seq++
 	rec.Seq = m.seq
-	m.reviews[rec.Symbol] = append(m.reviews[rec.Symbol], rec)
+	key := entryKey(rec.ListID, rec.Symbol)
+	m.reviews[key] = append(m.reviews[key], rec)
 	return rec.Seq, nil
 }
 
-func (m *MemoryBlacklistStore) getReview(symbol string, seq int64) (BlacklistReview, error) {
-	for _, rec := range m.reviews[symbol] {
+func (m *MemoryBlacklistStore) getReview(listID, symbol string, seq int64) (BlacklistReview, error) {
+	for _, rec := range m.reviews[entryKey(listID, symbol)] {
 		if rec.Seq == seq {
 			return rec, nil
 		}
 	}
-	return BlacklistReview{}, fmt.Errorf("%w: %s#%d", ErrBlacklistReviewNotFound, symbol, seq)
+	return BlacklistReview{}, fmt.Errorf("%w: %s/%s#%d", ErrBlacklistReviewNotFound, listID, symbol, seq)
 }
 
 func (m *MemoryBlacklistStore) putReview(rec BlacklistReview) error {
-	revs := m.reviews[rec.Symbol]
+	key := entryKey(rec.ListID, rec.Symbol)
+	revs := m.reviews[key]
 	for i := range revs {
 		if revs[i].Seq == rec.Seq {
 			revs[i] = rec
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: %s#%d", ErrBlacklistReviewNotFound, rec.Symbol, rec.Seq)
+	return fmt.Errorf("%w: %s/%s#%d", ErrBlacklistReviewNotFound, rec.ListID, rec.Symbol, rec.Seq)
 }
 
-func (m *MemoryBlacklistStore) listReviews(symbol string) []BlacklistReview {
-	out := append([]BlacklistReview(nil), m.reviews[symbol]...)
+func (m *MemoryBlacklistStore) listReviews(listID, symbol string) []BlacklistReview {
+	out := append([]BlacklistReview(nil), m.reviews[entryKey(listID, symbol)]...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	return out
 }
@@ -250,11 +286,11 @@ func (m *MemoryBlacklistStore) AppendBlacklistReview(_ context.Context, rec Blac
 	return m.appendReview(rec)
 }
 
-// GetBlacklistReview 按 symbol + seq 取一条留痕。
-func (m *MemoryBlacklistStore) GetBlacklistReview(_ context.Context, symbol string, seq int64) (BlacklistReview, error) {
+// GetBlacklistReview 按 (list_id, symbol) + seq 取一条留痕。
+func (m *MemoryBlacklistStore) GetBlacklistReview(_ context.Context, listID, symbol string, seq int64) (BlacklistReview, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.getReview(symbol, seq)
+	return m.getReview(listID, symbol, seq)
 }
 
 // PutBlacklistReview 状态跃迁写回。
@@ -264,11 +300,11 @@ func (m *MemoryBlacklistStore) PutBlacklistReview(_ context.Context, rec Blackli
 	return m.putReview(rec)
 }
 
-// ListBlacklistReviews 按 seq 升序返回某标的的全部留痕。
-func (m *MemoryBlacklistStore) ListBlacklistReviews(_ context.Context, symbol string) ([]BlacklistReview, error) {
+// ListBlacklistReviews 按 seq 升序返回某份名单某标的的全部留痕。
+func (m *MemoryBlacklistStore) ListBlacklistReviews(_ context.Context, listID, symbol string) ([]BlacklistReview, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.listReviews(symbol), nil
+	return m.listReviews(listID, symbol), nil
 }
 
 // ListBlacklistEntries 返回某份名单的全部条目（按 symbol 升序）。
@@ -445,7 +481,7 @@ func (s *BlacklistService) SubmitAppeal(ctx context.Context, req AppealRequest) 
 			return fmt.Errorf("%w: blacklist entry %s is %s；没有可申诉的拦截",
 				ErrBlacklistReviewConflict, symbol, entry.Status)
 		}
-		revs, err := st.ListBlacklistReviews(ctx, symbol)
+		revs, err := st.ListBlacklistReviews(ctx, DefaultBlacklistListID, symbol)
 		if err != nil {
 			return err
 		}
@@ -456,12 +492,16 @@ func (s *BlacklistService) SubmitAppeal(ctx context.Context, req AppealRequest) 
 			}
 		}
 		rec = BlacklistReview{
-			Symbol: symbol,
-			Kind:   ReviewKindAppeal,
-			Status: ReviewStatusPending,
-			Reason: reason,
-			Actor:  actor,
-			At:     s.now().UTC(),
+			// 留痕自带名单与标的快照 + 那一次条目的公告时刻（条目身份），
+			// 不依赖条目表：条目被移除/重建后，历史仍能认出自己说的是哪一次。
+			ListID:            DefaultBlacklistListID,
+			Symbol:            symbol,
+			EntryAnnounceTime: announceSnapshot(entry),
+			Kind:              ReviewKindAppeal,
+			Status:            ReviewStatusPending,
+			Reason:            reason,
+			Actor:             actor,
+			At:                s.now().UTC(),
 		}
 		seq, err := st.AppendBlacklistReview(ctx, rec)
 		if err != nil {
@@ -492,7 +532,7 @@ func (s *BlacklistService) ApproveAppeal(ctx context.Context, req ApproveAppealR
 	var rec BlacklistReview
 	err := s.store.Tx(ctx, func(st BlacklistStore) error {
 		var err error
-		rec, err = st.GetBlacklistReview(ctx, symbol, req.Seq)
+		rec, err = st.GetBlacklistReview(ctx, DefaultBlacklistListID, symbol, req.Seq)
 		if err != nil {
 			return err
 		}
@@ -545,7 +585,7 @@ func (s *BlacklistService) Remove(ctx context.Context, req RemovalRequest) (Blac
 		if entry.Status != BlacklistStatusActive {
 			return fmt.Errorf("%w: blacklist entry %s is already %s", ErrBlacklistReviewConflict, symbol, entry.Status)
 		}
-		approval, err := st.GetBlacklistReview(ctx, symbol, req.ApprovalSeq)
+		approval, err := st.GetBlacklistReview(ctx, DefaultBlacklistListID, symbol, req.ApprovalSeq)
 		if err != nil {
 			return err
 		}
@@ -557,7 +597,7 @@ func (s *BlacklistService) Remove(ctx context.Context, req RemovalRequest) (Blac
 			return fmt.Errorf("%w: review %s#%d cannot be executed by its own author %q（四眼原则）",
 				ErrBlacklistReviewConflict, symbol, req.ApprovalSeq, actor)
 		}
-		revs, err := st.ListBlacklistReviews(ctx, symbol)
+		revs, err := st.ListBlacklistReviews(ctx, DefaultBlacklistListID, symbol)
 		if err != nil {
 			return err
 		}
@@ -569,15 +609,17 @@ func (s *BlacklistService) Remove(ctx context.Context, req RemovalRequest) (Blac
 		}
 		now := s.now().UTC()
 		rec = BlacklistReview{
-			Symbol:      symbol,
-			Kind:        ReviewKindRemoval,
-			Status:      ReviewStatusApplied,
-			Reason:      reason,
-			ApprovalSeq: req.ApprovalSeq,
-			Actor:       actor,
-			DecidedBy:   actor,
-			At:          now,
-			DecidedAt:   &now,
+			ListID:            DefaultBlacklistListID,
+			Symbol:            symbol,
+			EntryAnnounceTime: announceSnapshot(entry),
+			Kind:              ReviewKindRemoval,
+			Status:            ReviewStatusApplied,
+			Reason:            reason,
+			ApprovalSeq:       req.ApprovalSeq,
+			Actor:             actor,
+			DecidedBy:         actor,
+			At:                now,
+			DecidedAt:         &now,
 		}
 		seq, err := st.AppendBlacklistReview(ctx, rec)
 		if err != nil {
@@ -594,17 +636,55 @@ func (s *BlacklistService) Remove(ctx context.Context, req RemovalRequest) (Blac
 }
 
 // History 返回某标的的全部复核留痕（append-only，按 seq 升序）。
-func (s *BlacklistService) History(ctx context.Context, symbol string) ([]BlacklistReview, error) {
+func (s *BlacklistService) History(ctx context.Context, listID, symbol string) ([]BlacklistReviewView, error) {
+	normalized, err := normalizeListID(listID)
+	if err != nil {
+		return nil, err
+	}
 	symbol = strings.TrimSpace(symbol)
 	if symbol == "" {
 		return nil, fmt.Errorf("%w: symbol is required", ErrInvalidParams)
 	}
-	revs, err := s.store.ListBlacklistReviews(ctx, symbol)
+	revs, err := s.store.ListBlacklistReviews(ctx, normalized, symbol)
 	if err != nil {
 		return nil, err
 	}
-	if revs == nil {
-		revs = []BlacklistReview{}
+	entry, entryErr := s.store.GetBlacklistEntry(ctx, normalized, symbol)
+	if entryErr != nil && !errors.Is(entryErr, ErrBlacklistEntryNotFound) {
+		return nil, entryErr
 	}
-	return revs, nil
+	views := make([]BlacklistReviewView, 0, len(revs))
+	for _, rec := range revs {
+		views = append(views, BlacklistReviewView{
+			BlacklistReview: rec,
+			EntryState:      reviewEntryState(rec, entry, entryErr),
+		})
+	}
+	return views, nil
+}
+
+// reviewEntryState 判定「这条留痕对应的条目今天是什么状况」。
+//
+// 判据只有一条硬事实：留痕里那一次条目的公告时刻（条目身份）。当前条目公告时刻相同才算 same；
+// 不同就是同 symbol 的新条目 —— 旧留痕不会被它认领。
+func reviewEntryState(rec BlacklistReview, entry BlacklistEntry, entryErr error) BlacklistReviewEntryState {
+	if rec.EntryAnnounceTime == nil {
+		return ReviewEntryUnknown
+	}
+	if errors.Is(entryErr, ErrBlacklistEntryNotFound) {
+		return ReviewEntryAbsent
+	}
+	if entry.Status == BlacklistStatusRemoved {
+		return ReviewEntryRemoved
+	}
+	if entry.AnnounceTime.Equal(*rec.EntryAnnounceTime) {
+		return ReviewEntryCurrent
+	}
+	return ReviewEntryRebuilt
+}
+
+// announceSnapshot 把条目「这一次」的公告时刻固化成留痕快照（UTC，去时间带歧义）。
+func announceSnapshot(entry BlacklistEntry) *time.Time {
+	at := entry.AnnounceTime.UTC()
+	return &at
 }

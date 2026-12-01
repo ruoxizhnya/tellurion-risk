@@ -71,7 +71,7 @@ func TestBlacklistReviewOnRealPG(t *testing.T) {
 	}); !errors.Is(err, rule.ErrBlacklistReviewConflict) {
 		t.Fatalf("removal without approval: want ErrBlacklistReviewConflict, got %v", err)
 	}
-	if revs, err := svc.History(ctx, symbol); err != nil || len(revs) != 1 {
+	if revs, err := svc.History(ctx, rule.DefaultBlacklistListID, symbol); err != nil || len(revs) != 1 {
 		t.Fatalf("rejected removal must not be stored: len=%d err=%v", len(revs), err)
 	}
 
@@ -115,7 +115,7 @@ func TestBlacklistReviewOnRealPG(t *testing.T) {
 		t.Fatalf("re-ingest of removed entry: want ErrBlacklistReviewConflict, got %v", err)
 	}
 
-	revs, err := svc.History(ctx, symbol)
+	revs, err := svc.History(ctx, rule.DefaultBlacklistListID, symbol)
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
@@ -170,13 +170,14 @@ func TestBlacklistReviewOnRealPG(t *testing.T) {
 		t.Fatalf("VerifyListVersion(PG): %v", err)
 	}
 	directSeq, err := store.AppendBlacklistReview(ctx, rule.BlacklistReview{
+		ListID: rule.DefaultBlacklistListID,
 		Symbol: direct, Kind: rule.ReviewKindAppeal, Status: rule.ReviewStatusPending,
 		Reason: "误杀", Actor: "alice", At: now,
 	})
 	if err != nil {
 		t.Fatalf("AppendBlacklistReview: %v", err)
 	}
-	appealRow, err := store.GetBlacklistReview(ctx, direct, directSeq)
+	appealRow, err := store.GetBlacklistReview(ctx, rule.DefaultBlacklistListID, direct, directSeq)
 	if err != nil {
 		t.Fatalf("GetBlacklistReview: %v", err)
 	}
@@ -186,14 +187,14 @@ func TestBlacklistReviewOnRealPG(t *testing.T) {
 	if err := store.PutBlacklistReview(ctx, appealRow); err != nil {
 		t.Fatalf("PutBlacklistReview: %v", err)
 	}
-	if rows, err := store.ListBlacklistReviews(ctx, direct); err != nil || len(rows) != 1 ||
+	if rows, err := store.ListBlacklistReviews(ctx, rule.DefaultBlacklistListID, direct); err != nil || len(rows) != 1 ||
 		rows[0].Status != rule.ReviewStatusApproved || rows[0].DecidedAt == nil {
 		t.Fatalf("ListBlacklistReviews: %+v err=%v", rows, err)
 	}
 	if _, err := store.GetBlacklistEntry(ctx, rule.DefaultBlacklistListID, direct+"-missing"); !errors.Is(err, rule.ErrBlacklistEntryNotFound) {
 		t.Fatalf("missing entry: want ErrBlacklistEntryNotFound, got %v", err)
 	}
-	if _, err := store.GetBlacklistReview(ctx, direct, directSeq+999); !errors.Is(err, rule.ErrBlacklistReviewNotFound) {
+	if _, err := store.GetBlacklistReview(ctx, rule.DefaultBlacklistListID, direct, directSeq+999); !errors.Is(err, rule.ErrBlacklistReviewNotFound) {
 		t.Fatalf("missing review: want ErrBlacklistReviewNotFound, got %v", err)
 	}
 	if err := store.PutBlacklistReview(ctx, rule.BlacklistReview{Symbol: direct, Seq: directSeq + 999}); !errors.Is(err, rule.ErrBlacklistReviewNotFound) {
@@ -330,5 +331,112 @@ func TestBlacklistListIDUpgradeOnRealPG(t *testing.T) {
 	}
 	if err := svc.VerifyListVersion(ctx, rule.DefaultBlacklistListID, hashDefault); err != nil {
 		t.Fatalf("VerifyListVersion(default): %v", err)
+	}
+}
+
+// TestBlacklistReviewSnapshotsOnRealPG 摘外键后留痕自带名单/标的/公告时刻快照（真库腿）：
+// 申诉 → 移除 → 同 symbol 重建 → 历史仍指回原来那次（rebuilt）；条目删掉 → absent 不报错；
+// 迁移前的旧留痕 list_id 归 default、entry_announce_time 为 NULL ⇒ unknown（不臆测）。
+func TestBlacklistReviewSnapshotsOnRealPG(t *testing.T) {
+	dsn := requireTestDSN(t)
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	now := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	svc, err := rule.NewBlacklistService(rule.BlacklistOptions{
+		Store: NewBlacklistStore(db), Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("rule.NewBlacklistService: %v", err)
+	}
+	symbol := fmt.Sprintf("600001.SH/rebuild-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM risk.blacklist_reviews WHERE symbol = $1`, symbol)
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM risk.blacklist_entries WHERE symbol = $1`, symbol)
+	})
+
+	entry := rule.BlacklistEntry{
+		Symbol: symbol, Reason: "立案调查（第一次公告）", Source: "sse.announcement",
+		AnnounceTime: now.Add(-48 * time.Hour), EffectiveFrom: now.Add(-48 * time.Hour),
+		ExpiresAt: now.Add(30 * 24 * time.Hour), Status: rule.BlacklistStatusActive,
+	}
+	if _, err := svc.UpsertEntry(ctx, rule.DefaultBlacklistListID, entry); err != nil {
+		t.Fatalf("UpsertEntry: %v", err)
+	}
+	appeal, err := svc.SubmitAppeal(ctx, rule.AppealRequest{Symbol: symbol, Reason: "误杀", Actor: "alice"})
+	if err != nil {
+		t.Fatalf("SubmitAppeal: %v", err)
+	}
+	if _, err := svc.ApproveAppeal(ctx, rule.ApproveAppealRequest{Symbol: symbol, Seq: appeal.Seq, Actor: "bob"}); err != nil {
+		t.Fatalf("ApproveAppeal: %v", err)
+	}
+	if _, err := svc.Remove(ctx, rule.RemovalRequest{
+		Symbol: symbol, Reason: "复核通过", Actor: "carol", ApprovalSeq: appeal.Seq,
+	}); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+
+	// 同一 symbol 重建（公告时刻不同）：绕开 ingest 的「不得复活 removed」闸，直接落库模拟重建。
+	rebuilt := entry
+	rebuilt.Reason = "重建：第二次公告"
+	rebuilt.AnnounceTime = entry.AnnounceTime.Add(72 * time.Hour)
+	rebuilt.EffectiveFrom = rebuilt.AnnounceTime
+	if err := NewBlacklistStore(db).PutBlacklistEntry(ctx, rule.DefaultBlacklistListID, rebuilt, now); err != nil {
+		t.Fatalf("rebuild PutBlacklistEntry: %v", err)
+	}
+
+	views, err := svc.History(ctx, rule.DefaultBlacklistListID, symbol)
+	if err != nil {
+		t.Fatalf("History(重建后): %v", err)
+	}
+	if len(views) != 2 {
+		t.Fatalf("历史条数 = %d, want 2", len(views))
+	}
+	for _, v := range views {
+		if v.ListID != rule.DefaultBlacklistListID || v.Symbol != symbol {
+			t.Fatalf("留痕快照丢了名单/标的: %+v", v.BlacklistReview)
+		}
+		if v.EntryAnnounceTime == nil || !v.EntryAnnounceTime.Equal(entry.AnnounceTime) {
+			t.Fatalf("留痕快照的公告时刻被改写: %+v", v.EntryAnnounceTime)
+		}
+		if v.EntryState != rule.ReviewEntryRebuilt {
+			t.Fatalf("seq=%d state = %q, want rebuilt（旧申诉不被新条目认领）", v.Seq, v.EntryState)
+		}
+	}
+
+	// 条目彻底不在：历史照读、state=absent，不报错。
+	if _, err := db.ExecContext(ctx, `DELETE FROM risk.blacklist_entries WHERE symbol = $1`, symbol); err != nil {
+		t.Fatalf("delete entry: %v", err)
+	}
+	views, err = svc.History(ctx, rule.DefaultBlacklistListID, symbol)
+	if err != nil {
+		t.Fatalf("History(条目不存在): %v", err)
+	}
+	for _, v := range views {
+		if v.EntryState != rule.ReviewEntryAbsent {
+			t.Fatalf("seq=%d state = %q, want absent", v.Seq, v.EntryState)
+		}
+	}
+
+	// 迁移前留痕：没有 entry_announce_time ⇒ unknown；list_id 由迁移归到 default。
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO risk.blacklist_reviews (list_id, symbol, kind, status, reason, actor, at)
+		VALUES ('default', $1, 'appeal', 'pending', '迁移前留痕', 'legacy', $2)`, symbol, now); err != nil {
+		t.Fatalf("insert legacy review: %v", err)
+	}
+	views, err = svc.History(ctx, rule.DefaultBlacklistListID, symbol)
+	if err != nil {
+		t.Fatalf("History(legacy): %v", err)
+	}
+	if last := views[len(views)-1]; last.EntryState != rule.ReviewEntryUnknown || last.EntryAnnounceTime != nil {
+		t.Fatalf("无快照留痕 = %+v/%q, want unknown", last.EntryAnnounceTime, last.EntryState)
 	}
 }

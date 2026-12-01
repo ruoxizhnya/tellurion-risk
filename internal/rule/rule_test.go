@@ -542,6 +542,9 @@ func TestMigrations_PinTheAdjudicatedShape(t *testing.T) {
 		"ADD COLUMN IF NOT EXISTS list_id TEXT NOT NULL DEFAULT 'default'",
 		"blacklist_entries_list_id_check",
 		"PRIMARY KEY (list_id, symbol)",
+		// 摘外键的配套：留痕自带名单与条目公告时刻快照（旧留痕 list_id 归 default，公告时刻保持 NULL）。
+		"blacklist_reviews_list_id_check",
+		"ADD COLUMN IF NOT EXISTS entry_announce_time TIMESTAMPTZ",
 	}
 	for _, want := range required {
 		if !strings.Contains(all, want) {

@@ -28,9 +28,9 @@ type removalBody struct {
 }
 
 type reviewsBody struct {
-	Symbol  string                 `json:"symbol"`
-	Reviews []rule.BlacklistReview `json:"reviews"`
-	Count   int                    `json:"count"`
+	Symbol  string                     `json:"symbol"`
+	Reviews []rule.BlacklistReviewView `json:"reviews"`
+	Count   int                        `json:"count"`
 }
 
 func (s *Server) submitAppeal(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +95,9 @@ func (s *Server) removeBlacklistEntry(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listBlacklistReviews(w http.ResponseWriter, r *http.Request) {
 	symbol := r.PathValue("symbol")
-	reviews, err := s.blacklist.History(r.Context(), symbol)
+	// 复核面今天只寻址默认名单：URL 里没有名单维度，命中哪份名单由领域常量钉死
+	// （多名单复核随 I-V31.P3/P5 扩 URL 时再从这里拆出）。
+	reviews, err := s.blacklist.History(r.Context(), rule.DefaultBlacklistListID, symbol)
 	if err != nil {
 		writeError(w, err)
 		return

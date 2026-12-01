@@ -137,6 +137,7 @@ var migrationStatements = []string{
 	// 不该因为条目被 removed / 重建而受引用约束（历史不能被级联或拒写）。
 	`CREATE TABLE IF NOT EXISTS risk.blacklist_reviews (
 		seq          BIGSERIAL PRIMARY KEY,
+		list_id      TEXT NOT NULL CHECK (btrim(list_id) <> ''),
 		symbol       TEXT NOT NULL,
 		kind         TEXT NOT NULL CHECK (kind IN ('appeal','removal')),
 		status       TEXT NOT NULL CHECK (status IN ('pending','approved','applied')),
@@ -146,6 +147,8 @@ var migrationStatements = []string{
 		decided_by   TEXT NOT NULL DEFAULT '',
 		at           TIMESTAMPTZ NOT NULL,
 		decided_at   TIMESTAMPTZ,
+		-- 留痕自带「那一次条目」的公告时刻快照（条目身份）；迁移前留痕为 NULL（读时 unknown，不臆测）。
+		entry_announce_time TIMESTAMPTZ,
 		CHECK ((kind = 'removal') = (approval_seq IS NOT NULL)),
 		CHECK (kind <> 'appeal' OR status IN ('pending','approved'))
 	)`,
@@ -264,6 +267,34 @@ var migrationStatements = []string{
 		END IF;
 	END
 	$$`,
+	// 复核留痕自带名单与条目快照（I-V31.P3 摘外键的配套，2026-12-01）：
+	// `list_id` 旧行归 `default`（迁移前复核面只寻址默认名单），`entry_announce_time`
+	// 迁移前无法回填（当时的留痕没记过条目公告时刻），保持 NULL ⇒ 读时 state=unknown，不臆测。
+	`ALTER TABLE risk.blacklist_reviews ADD COLUMN IF NOT EXISTS list_id TEXT NOT NULL DEFAULT 'default'`,
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'risk' AND table_name = 'blacklist_reviews'
+			  AND column_name = 'list_id' AND column_default IS NULL
+		) THEN
+			ALTER TABLE risk.blacklist_reviews ALTER COLUMN list_id DROP DEFAULT;
+		END IF;
+	END
+	$$`,
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conrelid = 'risk.blacklist_reviews'::regclass
+			  AND conname = 'blacklist_reviews_list_id_check'
+		) THEN
+			ALTER TABLE risk.blacklist_reviews
+				ADD CONSTRAINT blacklist_reviews_list_id_check CHECK (btrim(list_id) <> '');
+		END IF;
+	END
+	$$`,
+	`ALTER TABLE risk.blacklist_reviews ADD COLUMN IF NOT EXISTS entry_announce_time TIMESTAMPTZ`,
 	// 复核留痕对条目 symbol 的外键随主键换复合而不可表达（symbol 单独不再唯一），
 	// 且留痕是审计记录不该被条目生命周期约束：旧库显式摘掉（新库已不再建）。
 	`DO $$

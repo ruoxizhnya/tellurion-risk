@@ -113,40 +113,45 @@ func appendBlacklistReview(ctx context.Context, q querier, rec rule.BlacklistRev
 	var seq int64
 	err := q.QueryRowContext(ctx, `
 		INSERT INTO risk.blacklist_reviews
-			(symbol, kind, status, reason, approval_seq, actor, decided_by, at, decided_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			(list_id, symbol, kind, status, reason, approval_seq, actor, decided_by, at, decided_at, entry_announce_time)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		RETURNING seq`,
-		rec.Symbol, rec.Kind, rec.Status, rec.Reason, approvalSeq,
-		rec.Actor, rec.DecidedBy, rec.At, nullableTime(rec.DecidedAt)).Scan(&seq)
+		rec.ListID, rec.Symbol, rec.Kind, rec.Status, rec.Reason, approvalSeq,
+		rec.Actor, rec.DecidedBy, rec.At, nullableTime(rec.DecidedAt), nullableTime(rec.EntryAnnounceTime)).Scan(&seq)
 	return seq, err
 }
 
-const blacklistReviewCols = `seq, symbol, kind, status, reason, COALESCE(approval_seq, 0), actor, decided_by, at, decided_at`
+const blacklistReviewCols = `seq, list_id, symbol, kind, status, reason, COALESCE(approval_seq, 0), actor, decided_by, at, decided_at, entry_announce_time`
 
 func scanBlacklistReview(row rowScanner) (rule.BlacklistReview, error) {
 	var (
-		rec       rule.BlacklistReview
-		decidedAt sql.NullTime
+		rec          rule.BlacklistReview
+		decidedAt    sql.NullTime
+		announceTime sql.NullTime
 	)
-	if err := row.Scan(&rec.Seq, &rec.Symbol, &rec.Kind, &rec.Status, &rec.Reason,
-		&rec.ApprovalSeq, &rec.Actor, &rec.DecidedBy, &rec.At, &decidedAt); err != nil {
+	if err := row.Scan(&rec.Seq, &rec.ListID, &rec.Symbol, &rec.Kind, &rec.Status, &rec.Reason,
+		&rec.ApprovalSeq, &rec.Actor, &rec.DecidedBy, &rec.At, &decidedAt, &announceTime); err != nil {
 		return rule.BlacklistReview{}, err
 	}
 	if decidedAt.Valid {
 		at := decidedAt.Time
 		rec.DecidedAt = &at
 	}
+	if announceTime.Valid {
+		at := announceTime.Time
+		rec.EntryAnnounceTime = &at
+	}
 	return rec, nil
 }
 
-func getBlacklistReview(ctx context.Context, q querier, symbol string, seq int64, forUpdate bool) (rule.BlacklistReview, error) {
-	query := `SELECT ` + blacklistReviewCols + ` FROM risk.blacklist_reviews WHERE symbol = $1 AND seq = $2`
+func getBlacklistReview(ctx context.Context, q querier, listID, symbol string, seq int64, forUpdate bool) (rule.BlacklistReview, error) {
+	query := `SELECT ` + blacklistReviewCols + ` FROM risk.blacklist_reviews WHERE list_id = $1 AND symbol = $2 AND seq = $3`
 	if forUpdate {
 		query += ` FOR UPDATE`
 	}
-	rec, err := scanBlacklistReview(q.QueryRowContext(ctx, query, symbol, seq))
+	rec, err := scanBlacklistReview(q.QueryRowContext(ctx, query, listID, symbol, seq))
 	if errors.Is(err, sql.ErrNoRows) {
-		return rule.BlacklistReview{}, fmt.Errorf("%w: %s#%d", rule.ErrBlacklistReviewNotFound, symbol, seq)
+		return rule.BlacklistReview{}, fmt.Errorf("%w: %s/%s#%d", rule.ErrBlacklistReviewNotFound, listID, symbol, seq)
 	}
 	if err != nil {
 		return rule.BlacklistReview{}, err
@@ -158,8 +163,8 @@ func putBlacklistReview(ctx context.Context, q querier, rec rule.BlacklistReview
 	res, err := q.ExecContext(ctx, `
 		UPDATE risk.blacklist_reviews
 		SET status = $1, decided_by = $2, decided_at = $3
-		WHERE symbol = $4 AND seq = $5`,
-		rec.Status, rec.DecidedBy, nullableTime(rec.DecidedAt), rec.Symbol, rec.Seq)
+		WHERE seq = $4`,
+		rec.Status, rec.DecidedBy, nullableTime(rec.DecidedAt), rec.Seq)
 	if err != nil {
 		return err
 	}
@@ -173,9 +178,10 @@ func putBlacklistReview(ctx context.Context, q querier, rec rule.BlacklistReview
 	return nil
 }
 
-func listBlacklistReviews(ctx context.Context, q querier, symbol string) ([]rule.BlacklistReview, error) {
+func listBlacklistReviews(ctx context.Context, q querier, listID, symbol string) ([]rule.BlacklistReview, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT `+blacklistReviewCols+` FROM risk.blacklist_reviews WHERE symbol = $1 ORDER BY seq`, symbol)
+		`SELECT `+blacklistReviewCols+` FROM risk.blacklist_reviews WHERE list_id = $1 AND symbol = $2 ORDER BY seq`,
+		listID, symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -207,8 +213,8 @@ func (s *BlacklistStore) AppendBlacklistReview(ctx context.Context, rec rule.Bla
 }
 
 // GetBlacklistReview 按 symbol + seq 取留痕。
-func (s *BlacklistStore) GetBlacklistReview(ctx context.Context, symbol string, seq int64) (rule.BlacklistReview, error) {
-	return getBlacklistReview(ctx, s.db, symbol, seq, false)
+func (s *BlacklistStore) GetBlacklistReview(ctx context.Context, listID, symbol string, seq int64) (rule.BlacklistReview, error) {
+	return getBlacklistReview(ctx, s.db, listID, symbol, seq, false)
 }
 
 // PutBlacklistReview 状态跃迁写回。
@@ -217,8 +223,8 @@ func (s *BlacklistStore) PutBlacklistReview(ctx context.Context, rec rule.Blackl
 }
 
 // ListBlacklistReviews 按 seq 升序返回某标的的留痕。
-func (s *BlacklistStore) ListBlacklistReviews(ctx context.Context, symbol string) ([]rule.BlacklistReview, error) {
-	return listBlacklistReviews(ctx, s.db, symbol)
+func (s *BlacklistStore) ListBlacklistReviews(ctx context.Context, listID, symbol string) ([]rule.BlacklistReview, error) {
+	return listBlacklistReviews(ctx, s.db, listID, symbol)
 }
 
 // ListBlacklistEntries 返回某份名单的条目（按 symbol 升序）。
@@ -239,16 +245,16 @@ func (t *blacklistTx) AppendBlacklistReview(ctx context.Context, rec rule.Blackl
 	return appendBlacklistReview(ctx, t.q, rec)
 }
 
-func (t *blacklistTx) GetBlacklistReview(ctx context.Context, symbol string, seq int64) (rule.BlacklistReview, error) {
-	return getBlacklistReview(ctx, t.q, symbol, seq, true)
+func (t *blacklistTx) GetBlacklistReview(ctx context.Context, listID, symbol string, seq int64) (rule.BlacklistReview, error) {
+	return getBlacklistReview(ctx, t.q, listID, symbol, seq, true)
 }
 
 func (t *blacklistTx) PutBlacklistReview(ctx context.Context, rec rule.BlacklistReview) error {
 	return putBlacklistReview(ctx, t.q, rec)
 }
 
-func (t *blacklistTx) ListBlacklistReviews(ctx context.Context, symbol string) ([]rule.BlacklistReview, error) {
-	return listBlacklistReviews(ctx, t.q, symbol)
+func (t *blacklistTx) ListBlacklistReviews(ctx context.Context, listID, symbol string) ([]rule.BlacklistReview, error) {
+	return listBlacklistReviews(ctx, t.q, listID, symbol)
 }
 
 func (t *blacklistTx) ListBlacklistEntries(ctx context.Context, listID string) ([]rule.BlacklistEntry, error) {

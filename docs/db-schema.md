@@ -69,7 +69,13 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
   `status` 只有 `active` / `removed`；`removed` **只能**由复核流程产生，ingest 不得复活（服务层拒，`ErrBlacklistReviewConflict`）。
 - `blacklist_reviews`（2026-12-01，V-31.P6）：`seq BIGSERIAL PRIMARY KEY` 是全局单调的历史序号；
   `symbol` **不引用** `blacklist_entries`：复合主键后 `symbol` 单独不再唯一，且留痕是审计记录，
-  不该被条目 removed / 重建约束（旧库该外键由迁移显式摘除）；`CHECK (kind IN ('appeal','removal'))`；
+  不该被条目 removed / 重建约束（旧库该外键由迁移显式摘除）。
+  摘外键的配套是**留痕自带快照**：`list_id`（旧行归 `default`）+ `symbol` + `entry_announce_time`
+  （那一次条目的公告时刻 = 条目身份；迁移前留痕为 `NULL`，无法回填也不臆测）。
+  读历史时据此给出 `entry_state`：`current`（条目仍是那一次且 active）/ `removed`（条目已被移除）/
+  `rebuilt`（同名单同 symbol 又有条目但公告时刻不同 ⇒ 旧留痕不被新条目认领）/
+  `absent`（条目已不在，历史照读不报错）/ `unknown`（迁移前留痕无快照）。
+  `CHECK (kind IN ('appeal','removal'))`；
   `CHECK ((kind = 'removal') = (approval_seq IS NOT NULL))` —— **「无审批移除」在库层不可表达**；
   `CHECK (kind <> 'appeal' OR status IN ('pending','approved'))` —— 申诉只有待决/已批准两态（`applied` 只属移除）。
   本表**只追加**：审批是 `pending → approved` 的状态跃迁（`decided_by` / `decided_at` 回填），不删行、不改内容。
