@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -317,5 +318,49 @@ func TestAPI_ApproveAndListAcrossRules(t *testing.T) {
 	list := decode[listWire](t, body)
 	if list.Count != 2 || list.Rules[0].RuleID != "r-regime" || list.Rules[1].RuleID != "r-sl" {
 		t.Fatalf("list must be stable and sorted: %+v", list)
+	}
+}
+
+// TestAPI_WiresFamilyGates 两处闸门必须出现在 HTTP 线上（不是只在 Service 里躺着）：
+// 未来 as_of 与未校准阈值集都要以 400 invalid_params 返回可读原因，且被拒后不留状态。
+func TestAPI_WiresFamilyGates(t *testing.T) {
+	h := newHarness(t)
+	const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	futureBody := `{"rule_id":"gov-api","scope":"global","type":"governance_blacklist","params":{` +
+		`"list_id":"gov","list_version_hash":"` + hash + `","as_of":"2026-10-24T00:00:00Z","source_policy":"fail_closed"}}`
+	resp, body := h.do(t, http.MethodPost, "/api/risk/rules", futureBody)
+	wantCode(t, resp.StatusCode, body, http.StatusBadRequest, "invalid_params")
+	if !strings.Contains(body, "as_of") {
+		t.Fatalf("未来 as_of 的错误文本要点名 as_of: %s", body)
+	}
+	resp, body = h.do(t, http.MethodGet, "/api/risk/rules", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list: status %d body %s", resp.StatusCode, body)
+	}
+	if list := decode[listWire](t, body); list.Count != 0 {
+		t.Fatalf("被拒的写入不该留规则: %s", body)
+	}
+
+	// overnight_budget：能存（draft），approve 被启用闸门拒。
+	overnightBody := `{"rule_id":"on-api","scope":"global","type":"overnight_budget","params":{` +
+		`"threshold_set_version":"ts-api","exposure_cap_multiplier":0.5,"leverage_cap":1.2}}`
+	if resp, body := h.do(t, http.MethodPost, "/api/risk/rules", overnightBody); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create overnight: status %d body %s", resp.StatusCode, body)
+	}
+	resp, body = h.do(t, http.MethodPost, "/api/risk/rules/on-api/approve", `{"revision":1}`)
+	wantCode(t, resp.StatusCode, body, http.StatusBadRequest, "invalid_params")
+	for _, want := range []string{"ts-api", "exposure_cap_multiplier", "calibratedOvernightThresholdSets"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("approve 错误文本缺 %q（operator 要能照它补）: %s", want, body)
+		}
+	}
+	resp, body = h.do(t, http.MethodGet, "/api/risk/rules", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list: status %d body %s", resp.StatusCode, body)
+	}
+	list := decode[listWire](t, body)
+	if list.Count != 1 || list.Rules[0].Status != "draft" {
+		t.Fatalf("被拒的 approve 不该改动状态: %s", body)
 	}
 }

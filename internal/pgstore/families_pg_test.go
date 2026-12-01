@@ -35,14 +35,17 @@ const (
 		`"leverage_cap":1.2,"conservative_default":"degrade"}`
 )
 
+// pgFixedNow 固定真库腿的时钟：写侧时钟判定与 as_of 夹具都按它算，用例不随真实日期过期。
+func pgFixedNow() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
+
 func TestGovernanceBlacklistStoreOnRealPG(t *testing.T) {
 	db, ctx := openTestDB(t)
 	store := New(db)
-	svc, err := rule.New(rule.Options{Store: store})
+	svc, err := rule.New(rule.Options{Store: store, Now: pgFixedNow})
 	if err != nil {
 		t.Fatalf("rule.New: %v", err)
 	}
-	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	now := pgFixedNow()
 
 	t.Run("写入读回：四个字段原样", func(t *testing.T) {
 		ruleID := fmt.Sprintf("pg-gov-ok-%d", time.Now().UnixNano())
@@ -76,9 +79,9 @@ func TestGovernanceBlacklistStoreOnRealPG(t *testing.T) {
 		}
 	})
 
-	t.Run("as_of 为未来：库能存，判定仍在解析侧", func(t *testing.T) {
-		// 时钟不进词典（docs/db-schema.md §7.5 判定 1），所以写入路径不拦未来时点；
-		// 落库后必须仍能被 ParseGovernanceListParams 判出来，否则「未来名单」会静默生效。
+	t.Run("as_of 为未来：写路径拒收且 0 行落库", func(t *testing.T) {
+		// 时钟由 Service.Now 显式传入（与 ParseGovernanceListParams 同口径）：
+		// 未来 as_of 必须在写入路径被拒，不能靠「读回来再判」兜底。
 		ruleID := fmt.Sprintf("pg-gov-future-%d", time.Now().UnixNano())
 		registerRuleCleanup(t, db, ruleID)
 		future := `{"list_id":"gov-pg","list_version_hash":"` + pgGovHash +
@@ -86,15 +89,41 @@ func TestGovernanceBlacklistStoreOnRealPG(t *testing.T) {
 		if _, _, _, err := svc.Create(ctx, rule.CreateRequest{
 			RuleID: ruleID, Scope: rule.ScopeGlobal, Type: rule.RuleTypeGovernanceBlacklist,
 			Params: json.RawMessage(future),
+		}); !errors.Is(err, rule.ErrInvalidParams) {
+			t.Fatalf("Create(未来 as_of): want ErrInvalidParams, got %v", err)
+		}
+		if n := countRuleDefs(t, ctx, db, ruleID); n != 0 {
+			t.Fatalf("被拒的 Create 落下了 %d 行", n)
+		}
+
+		// 已有合规行不受影响：改成未来 as_of 同样被拒，head 与 revision 都不动。
+		okID := fmt.Sprintf("pg-gov-upd-%d", time.Now().UnixNano())
+		registerRuleCleanup(t, db, okID)
+		if _, _, _, err := svc.Create(ctx, rule.CreateRequest{
+			RuleID: okID, Scope: rule.ScopeGlobal, Type: rule.RuleTypeGovernanceBlacklist,
+			Params: json.RawMessage(pgGovParams),
 		}); err != nil {
-			t.Fatalf("Create(governance_blacklist, 未来 as_of): %v（写入路径不做时钟判定，不该失败）", err)
+			t.Fatalf("Create(合规 as_of): %v", err)
 		}
-		rev, err := store.GetRevision(ctx, ruleID, 1)
+		before, err := store.GetDefinition(ctx, okID)
 		if err != nil {
-			t.Fatalf("GetRevision: %v", err)
+			t.Fatalf("GetDefinition(before): %v", err)
 		}
-		if _, err := rule.ParseGovernanceListParams(rev.Params, now); !errors.Is(err, rule.ErrInvalidParams) {
-			t.Fatalf("读回后未判出未来 as_of: want ErrInvalidParams, got %v", err)
+		if _, _, err := svc.Update(ctx, rule.UpdateRequest{
+			RuleID: okID, BaseRevision: before.HeadRevision, Params: json.RawMessage(future),
+		}); !errors.Is(err, rule.ErrInvalidParams) {
+			t.Fatalf("Update(未来 as_of): want ErrInvalidParams, got %v", err)
+		}
+		after, err := store.GetDefinition(ctx, okID)
+		if err != nil {
+			t.Fatalf("GetDefinition(after): %v", err)
+		}
+		if after.HeadRevision != before.HeadRevision || !after.UpdatedAt.Equal(before.UpdatedAt) ||
+			after.ActiveRevision != before.ActiveRevision {
+			t.Fatalf("被拒的 Update 改动了库内定义: before=%+v after=%+v", before, after)
+		}
+		if revs, err := store.ListRevisions(ctx, okID); err != nil || len(revs) != 1 {
+			t.Fatalf("被拒的 Update 产生了新 revision: len=%d err=%v", len(revs), err)
 		}
 	})
 
@@ -125,7 +154,7 @@ func TestGovernanceBlacklistStoreOnRealPG(t *testing.T) {
 func TestOvernightBudgetStoreOnRealPG(t *testing.T) {
 	db, ctx := openTestDB(t)
 	store := New(db)
-	svc, err := rule.New(rule.Options{Store: store})
+	svc, err := rule.New(rule.Options{Store: store, Now: pgFixedNow})
 	if err != nil {
 		t.Fatalf("rule.New: %v", err)
 	}
@@ -208,6 +237,48 @@ func TestOvernightBudgetStoreOnRealPG(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("approve 未校准：拒且库内状态不变", func(t *testing.T) {
+		ruleID := fmt.Sprintf("pg-overnight-approve-%d", time.Now().UnixNano())
+		registerRuleCleanup(t, db, ruleID)
+		if _, _, _, err := svc.Create(ctx, rule.CreateRequest{
+			RuleID: ruleID, Scope: rule.ScopeGlobal, Type: rule.RuleTypeOvernightBudget,
+			Params: json.RawMessage(pgOvernightParams),
+		}); err != nil {
+			t.Fatalf("Create(overnight_budget): %v", err)
+		}
+		before, err := store.GetDefinition(ctx, ruleID)
+		if err != nil {
+			t.Fatalf("GetDefinition(before): %v", err)
+		}
+
+		if _, _, err := svc.Approve(ctx, rule.ApproveRequest{RuleID: ruleID, Revision: 1}); !errors.Is(err, rule.ErrInvalidParams) {
+			t.Fatalf("approve 未校准阈值集: want ErrInvalidParams, got %v", err)
+		}
+
+		after, err := store.GetDefinition(ctx, ruleID)
+		if err != nil {
+			t.Fatalf("GetDefinition(after): %v", err)
+		}
+		if after.ActiveRevision != 0 || after.Status != rule.StatusDraft || after.HeadRevision != before.HeadRevision {
+			t.Fatalf("被拒的 approve 改动了库内定义: before=%+v after=%+v", before, after)
+		}
+		rev, err := store.GetRevision(ctx, ruleID, 1)
+		if err != nil {
+			t.Fatalf("GetRevision: %v", err)
+		}
+		if rev.Status != rule.StatusDraft || rev.ApprovedAt != nil {
+			t.Fatalf("被拒的 approve 改动了库内 revision: %+v", rev)
+		}
+		var audits int
+		if err := db.QueryRowContext(ctx,
+			`SELECT count(*) FROM risk.audit_logs WHERE rule_id = $1`, ruleID).Scan(&audits); err != nil {
+			t.Fatalf("count audit rows: %v", err)
+		}
+		if audits != 1 {
+			t.Fatalf("被拒的 approve 留下了审批审计: audit rows = %d, want 1（只有 create）", audits)
+		}
+	})
 }
 
 // TestRuleFamiliesTypeCheckUpgradeOnRealPG 本单之前的库形状（词表 = 旧四类 + parameter_bounds）：
@@ -215,7 +286,7 @@ func TestOvernightBudgetStoreOnRealPG(t *testing.T) {
 func TestRuleFamiliesTypeCheckUpgradeOnRealPG(t *testing.T) {
 	db, ctx := openTestDB(t)
 	store := New(db)
-	svc, err := rule.New(rule.Options{Store: store})
+	svc, err := rule.New(rule.Options{Store: store, Now: pgFixedNow})
 	if err != nil {
 		t.Fatalf("rule.New: %v", err)
 	}

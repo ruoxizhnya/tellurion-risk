@@ -1,6 +1,7 @@
 package rule
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -136,4 +137,64 @@ func TestOvernightBudgetParams(t *testing.T) {
 			t.Fatalf("Validate: %v", err)
 		}
 	})
+}
+
+// TestApprove_RejectsUncalibratedThresholdSet 启用闸门必须真的在 approve 路径上：
+// 未校准阈值集 approve 不得落成 active（定义 / revision / 审计都不变），
+// 错误文本点名阈值集、当前校准状态、负责的阈值与补法；登记校准后同一条路必须放行。
+func TestApprove_RejectsUncalibratedThresholdSet(t *testing.T) {
+	svc, store := newHarness(t)
+	ctx := context.Background()
+	if _, _, _, err := svc.Create(ctx, CreateRequest{
+		RuleID: "on-uncal", Scope: ScopeGlobal, Type: RuleTypeOvernightBudget,
+		Params: json.RawMessage(overnightParams),
+	}); err != nil {
+		t.Fatalf("Create(overnight_budget): %v", err)
+	}
+	before, err := store.GetDefinition(ctx, "on-uncal")
+	if err != nil {
+		t.Fatalf("GetDefinition(before): %v", err)
+	}
+
+	_, _, err = svc.Approve(ctx, ApproveRequest{RuleID: "on-uncal", Revision: 1})
+	if !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("approve 未校准阈值集: want ErrInvalidParams, got %v", err)
+	}
+	for _, want := range []string{
+		"ts-v1", "空集", "exposure_cap_multiplier", "leverage_cap",
+		"conservative_default", "event-study.md", "calibratedOvernightThresholdSets",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("错误文本缺 %q（operator 要能照它补）: %v", want, err)
+		}
+	}
+
+	after, err := store.GetDefinition(ctx, "on-uncal")
+	if err != nil {
+		t.Fatalf("GetDefinition(after): %v", err)
+	}
+	if after.ActiveRevision != 0 || after.Status != StatusDraft || after.HeadRevision != before.HeadRevision {
+		t.Fatalf("被拒的 approve 改动了定义: before=%+v after=%+v", before, after)
+	}
+	revs, err := store.ListRevisions(ctx, "on-uncal")
+	if err != nil || len(revs) != 1 {
+		t.Fatalf("revisions = %d err=%v, want 1", len(revs), err)
+	}
+	if revs[0].Status != StatusDraft || revs[0].ApprovedAt != nil {
+		t.Fatalf("被拒的 approve 改动了 revision: %+v", revs[0])
+	}
+	if audits, err := svc.Audit(ctx, "on-uncal"); err != nil || len(audits) != 1 {
+		t.Fatalf("被拒的 approve 不该留审批审计: len=%d err=%v", len(audits), err)
+	}
+
+	// 反证另一面：把版本登记进白名单后，同一条 approve 必须放行（闸门不是无条件拒绝）。
+	calibratedOvernightThresholdSets["ts-v1"] = struct{}{}
+	t.Cleanup(func() { delete(calibratedOvernightThresholdSets, "ts-v1") })
+	def, rev, err := svc.Approve(ctx, ApproveRequest{RuleID: "on-uncal", Revision: 1})
+	if err != nil {
+		t.Fatalf("登记校准后 approve: %v", err)
+	}
+	if rev.Status != StatusActive || def.ActiveRevision != 1 || def.Status != StatusActive {
+		t.Fatalf("登记校准后未激活: def=%+v rev=%+v", def, rev)
+	}
 }

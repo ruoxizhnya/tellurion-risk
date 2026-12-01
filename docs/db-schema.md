@@ -263,11 +263,13 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
 **四条判定（不在词典里、在家族解析函数里）**：
 
 1. `as_of` 不得为未来：名单未生效不得提前使用（`ParseGovernanceListParams(raw, now)`，时钟显式传入）。
+   写路径（`create` / `update`）已接线，`now` 取 `Service.Now`（2026-12-01）。
 2. `source_policy` 只有 `fail_closed` 一个合法值：名单缺失 / 哈希不符 / 解析失败一律拒绝，
    **不得**静默当作「无名单」（ADR-046 D4）；扩值 = 改语义，须 ADR。
 3. 隔夜阈值**未校准拒绝启用**：`overnight_budget` 的 `threshold_set_version` 必须在
    `calibratedOvernightThresholdSets` 白名单里（今天的白名单为空——`I-V32.P6` 事件研究属 W2），
-   否则 `ValidateForActivation` 返回 `ErrInvalidParams`；`conservative_default` 缺省解析为
+   否则 `ValidateForActivation` 返回 `ErrInvalidParams`（`approve` 路径已接线，2026-12-01；只拦即将激活的两态，
+   已 active 的重放保持幂等，被拒时库内定义与 revision 不变）；`conservative_default` 缺省解析为
    `halt`（最保守），结构性上无法表达「缺数据即放行」。判据与现状见
    `reports/v2/E-V32-1/thresholds.md`。
 4. 熔断阈值**未登记 ≠ 0**：`parameter_bounds` 的键集 / 取值域不进本仓 `paramsByType`，
@@ -287,11 +289,13 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
 - `governance_blacklist` / `overnight_budget` 判据：写入 → 读回 → 家族解析函数逐字段对拍；被词典拒的参数不落行；
   `overnight_budget` 另证「能存 ≠ 能启用」（未校准阈值集 `ValidateForActivation` 仍拒）。
   真库腿 `internal/pgstore/families_pg_test.go`。
-- **仍未覆盖（不在落库面，如实登记）**：
-  ① `overnight_budget` 的启用闸门 `ValidateForActivation` 目前**只有规则层函数与单测**，`approve` 路径**尚未调用它**
-  ——今天把一个未校准阈值集 approve 成 active 不会被这道闸拦住；重开 = 立单把闸门接到 approve / 激活路径
-  （本单只管落库，不顺手改状态机）。
-  ② 名单版本内容寻址与 `list_id` 列见下一条。
+- **两道闸门（不在落库面，2026-12-01 已接线）**：
+  ① `governance_blacklist.as_of` 不得为未来：写路径（`create` / `update`）过 `Service` 的时钟判定，
+  时钟取 `Service.Now`、与 `ParseGovernanceListParams` 同口径 → 未来 `as_of` 拒绝且 0 行落库、既有行不动；
+  ② `overnight_budget` 未校准不得启用：`approve` 调 `ValidateForActivation`（只拦即将激活的两态，已 active 的重放保持幂等），
+  错误文本点名阈值集版本 / 当前白名单 / 该版本负责的阈值 / 补法，被拒时库内定义与 revision 均不变。
+  两处都有反证用例：摘掉接线必红（`TestCreate_RejectsFutureAsOfOnWritePath`、`TestApprove_RejectsUncalibratedThresholdSet`）。
+- 仍未覆盖：名单版本内容寻址与 `list_id` 列见下一条。
 - **`list_id` 列挂起（属 `I-V31.P3/P5`，不在本轮）**：`risk.blacklist_entries` 今天没有 `list_id` /
   `list_version_hash` 列，`ListVersion` / `VerifyListVersion` 把**整张表**当作一份名单派生 hash。
   `list_id` 与内容自校验的关系是**半耦合**：hash 帧里不含 `list_id`（`contracts/risk.BlacklistList.Hash()`

@@ -359,3 +359,52 @@ func TestListVersion_EmptyListIsAddressable(t *testing.T) {
 		t.Fatal("空名单与非空名单同 hash")
 	}
 }
+
+// TestCreate_RejectsFutureAsOfOnWritePath 写路径的时钟判定必须真的在路径上（不是函数躺在旁边）：
+// 未来 as_of 的规则建不进来（0 行落库），先建合规的再改成未来同样被拒（head / revision / 审计都不动）。
+func TestCreate_RejectsFutureAsOfOnWritePath(t *testing.T) {
+	svc, store := newHarness(t)
+	ctx := context.Background()
+	future := `{"as_of":"` + fixedNow().Add(time.Hour).Format(time.RFC3339) + `","list_id":"gov-2026w43","list_version_hash":"` +
+		governanceListHash + `","source_policy":"fail_closed"}`
+
+	if _, _, _, err := svc.Create(ctx, CreateRequest{
+		RuleID: "gov-future", Scope: ScopeGlobal, Type: RuleTypeGovernanceBlacklist,
+		Params: json.RawMessage(future),
+	}); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("Create(未来 as_of): want ErrInvalidParams, got %v", err)
+	}
+	if defs, err := store.ListDefinitions(ctx, Filter{}); err != nil || len(defs) != 0 {
+		t.Fatalf("被拒的 Create 不该落任何行: defs=%+v err=%v", defs, err)
+	}
+
+	// 合规版本先落库，再把 as_of 改成未来：update 也必须在路径上拦。
+	if _, _, _, err := svc.Create(ctx, CreateRequest{
+		RuleID: "gov-ok", Scope: ScopeGlobal, Type: RuleTypeGovernanceBlacklist,
+		Params: json.RawMessage(governanceParams),
+	}); err != nil {
+		t.Fatalf("Create(合规 as_of): %v", err)
+	}
+	before, err := store.GetDefinition(ctx, "gov-ok")
+	if err != nil {
+		t.Fatalf("GetDefinition(before): %v", err)
+	}
+	if _, _, err := svc.Update(ctx, UpdateRequest{
+		RuleID: "gov-ok", BaseRevision: before.HeadRevision, Params: json.RawMessage(future),
+	}); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("Update(未来 as_of): want ErrInvalidParams, got %v", err)
+	}
+	after, err := store.GetDefinition(ctx, "gov-ok")
+	if err != nil {
+		t.Fatalf("GetDefinition(after): %v", err)
+	}
+	if after.HeadRevision != before.HeadRevision || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("被拒的 Update 改动了定义: before=%+v after=%+v", before, after)
+	}
+	if revs, err := store.ListRevisions(ctx, "gov-ok"); err != nil || len(revs) != 1 {
+		t.Fatalf("被拒的 Update 不该产生新 revision: len=%d err=%v", len(revs), err)
+	}
+	if audits, err := svc.Audit(ctx, "gov-ok"); err != nil || len(audits) != 1 {
+		t.Fatalf("被拒的 Update 不该留审计: len=%d err=%v", len(audits), err)
+	}
+}

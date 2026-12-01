@@ -112,6 +112,10 @@ func (s *Service) create(ctx context.Context, st Store, req CreateRequest) (Defi
 	if err := rev.Validate(); err != nil {
 		return Definition{}, Revision{}, false, err
 	}
+	// 词典是纯判定（不带时钟）；「as_of 不得为未来」这类相对当前时刻的约束在这里落地。
+	if err := s.validateTimeSensitive(rev); err != nil {
+		return Definition{}, Revision{}, false, err
+	}
 	hash, err := VersionHash(rev)
 	if err != nil {
 		return Definition{}, Revision{}, false, err
@@ -201,6 +205,10 @@ func (s *Service) update(ctx context.Context, st Store, req UpdateRequest) (Defi
 	if err := rev.Validate(); err != nil {
 		return Definition{}, Revision{}, err
 	}
+	// 写路径同样要过时钟判定：否则「先建一条合规的，再改成未来 as_of」就绕过了 create 的闸。
+	if err := s.validateTimeSensitive(rev); err != nil {
+		return Definition{}, Revision{}, err
+	}
 	hash, err := VersionHash(rev)
 	if err != nil {
 		return Definition{}, Revision{}, err
@@ -256,6 +264,13 @@ func (s *Service) approve(ctx context.Context, st Store, req ApproveRequest) (De
 	rev, err := st.GetRevision(ctx, req.RuleID, req.Revision)
 	if err != nil {
 		return Definition{}, Revision{}, err
+	}
+	// 启用闸门（V-32.P2 / ADR-046 D4）：未校准的阈值集不得被 approve 成 active。
+	// 只拦「即将激活」的两态；已 active 的重放保持幂等，deprecated 仍按原错误拒绝。
+	if rev.Status == StatusDraft || rev.Status == StatusApproved {
+		if err := validateActivation(rev); err != nil {
+			return Definition{}, Revision{}, err
+		}
 	}
 	switch rev.Status {
 	case StatusActive:
@@ -454,4 +469,34 @@ func (s *Service) audit(ctx context.Context, st Store, ruleID string, revision i
 		At:       s.now().UTC(),
 	})
 	return err
+}
+
+// validateTimeSensitive 是写侧的「相对当前时刻」校验。
+//
+// 参数词典（params.go）是纯判定、不带时钟；`governance_blacklist.as_of` 不得为未来
+// 这类判定只能由家族解析函数做，而它的时钟由这里显式传入（取 Service.Now，
+// 与审计 / 状态时间同源），调用方不能自报。与读侧 `ParseGovernanceListParams` 同口径。
+func (s *Service) validateTimeSensitive(rev Revision) error {
+	if rev.Type != RuleTypeGovernanceBlacklist {
+		return nil
+	}
+	_, err := ParseGovernanceListParams(rev.Params, s.now())
+	return err
+}
+
+// validateActivation 是启用闸门：未校准的阈值集不得被 approve 成 active
+// （V-32.P2 / ADR-046 D4，判据见 reports/v2/E-V32-1/thresholds.md）。
+//
+// 只对 `overnight_budget` 生效：其它族不在这里加约束，族内语义各自实现。
+// 闸门放在 approve（激活路径）而不是写入路径——「未校准」不阻止存草稿，
+// 阻止的是让它变成 runtime 会消费的 active revision。
+func validateActivation(rev Revision) error {
+	if rev.Type != RuleTypeOvernightBudget {
+		return nil
+	}
+	p, err := ParseOvernightBudgetParams(rev.Params)
+	if err != nil {
+		return err
+	}
+	return p.ValidateForActivation()
 }

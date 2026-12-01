@@ -187,9 +187,9 @@ contracts（`risk` 快照 DTO 于 2026-11-11 落 v0.10.0）+ kit（鉴权，2026
 
 | 端点 | 目标签名（请求 → 响应） | 错误语义 | 幂等 / 版本策略 |
 |---|---|---|---|
-| `POST /api/risk/rules` | `{rule_id, scope, type, params, description?}` → `201 {rule_id, revision, status:"draft", version_hash}` | `400 invalid_rule_type` / `400 invalid_params`；`409 idempotency_conflict`（同 `rule_id` 不同内容） | `rule_id` 由调用方给，是幂等键：同键同内容重放 → `200` + 现有 revision，不新建。加字段 = MINOR |
-| `PUT /api/risk/rules/{id}` | `{base_revision, params, description?}` → `200 {rule_id, revision, status:"draft", version_hash}` | `404 rule_not_found`；`409 revision_conflict`（`base_revision` 不是当前 head）；`409 rule_deprecated` | 非幂等（每次产生新 revision）；`base_revision` 防丢更新。改参数语义 = MAJOR / ADR |
-| `POST /api/risk/rules/{id}/approve` | `{revision}` → `200 {rule_id, revision, status:"active", version_hash}` | `404 rule_not_found`；`409 revision_not_draft` | 同 revision 重复批准 → `200` + 同一 `version_hash`（幂等）；状态机之外无第二条路 |
+| `POST /api/risk/rules` | `{rule_id, scope, type, params, description?}` → `201 {rule_id, revision, status:"draft", version_hash}` | `400 invalid_rule_type` / `400 invalid_params`（含 `governance_blacklist.as_of` 为未来）；`409 idempotency_conflict`（同 `rule_id` 不同内容） | `rule_id` 由调用方给，是幂等键：同键同内容重放 → `200` + 现有 revision，不新建。加字段 = MINOR |
+| `PUT /api/risk/rules/{id}` | `{base_revision, params, description?}` → `200 {rule_id, revision, status:"draft", version_hash}` | `404 rule_not_found`；`409 revision_conflict`（`base_revision` 不是当前 head）；`409 rule_deprecated`；`400 invalid_params`（写路径同样过时钟判定） | 非幂等（每次产生新 revision）；`base_revision` 防丢更新。改参数语义 = MAJOR / ADR |
+| `POST /api/risk/rules/{id}/approve` | `{revision}` → `200 {rule_id, revision, status:"active", version_hash}` | `404 rule_not_found`；`409 revision_not_draft`；`400 invalid_params`（`overnight_budget` 阈值集未校准 ⇒ 拒绝启用，错误文本点名阈值集与补法） | 同 revision 重复批准 → `200` + 同一 `version_hash`（幂等；已 active 的重放不再过启用闸门）；状态机之外无第二条路 |
 | `GET /api/risk/rules?scope=&active=true` | → `200 {rules:[{rule_id, revision, status, version_hash}], count}` | `400 invalid_params` | 只读可重试；路径只增不删 |
 | `GET /api/risk/audit?rule_id=` | → `200 {audit:[{seq, rule_id, revision, action, actor, detail?, at}], count}` | `400 invalid_params`（缺 rule_id） | 只读可重试；`actor` 取自 claims，open-access 记 `open-access`，永不为空。✅ 2026-10-25 |
 | `GET /api/risk/snapshots/{hash}` | → `200 {risk_rules_hash, rules, created_at}` | `404 snapshot_not_found` | 强幂等：同一 hash 两次拉取**字节一致**；缓存按 hash、永不失效。✅ 已实装（X3b） |

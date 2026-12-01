@@ -156,12 +156,14 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds
 
 - 两族是**可选**规则：至多一条/类/scope；旧四类的「各恰好一条」不受影响（`ValidateScope` 语义不变）。
 - 未知键 / 缺内容寻址字段 / 格式不符 → `400 invalid_params`（`params.go` 词典，写入路径已生效）。
-- `as_of` 为未来的判定在 `ParseGovernanceListParams(raw, now)`（时钟显式传入，保持词典纯判定）：
-  **规则写入/审批路径尚未调用它**，所以 `POST /rules` 今天能存下未来 `as_of`；判定留给消费方/启用方。
-  属登记缺口（不静默），重开 = 立单把家族解析接到写入或启用路径；在此之前不得声称「未来名单写不进来」。
-- `overnight_budget` 的阈值集未校准时**拒绝启用**（`ValidateForActivation` 返回 `ErrInvalidParams`）：
-  该闸门同样**只在规则层与单测里生效**，`approve` 路径尚未接线；校准白名单今天为空（`reports/v2/E-V32-1/thresholds.md`）。
-  重开 = 立单把闸门接到 approve / 激活路径。
+- `as_of` 为未来的判定在 `ParseGovernanceListParams(raw, now)`（时钟显式传入，词典保持纯判定）：
+  **写路径已接线**（`create` / `update` 都过 `Service` 的时钟判定，`now` 取 `Service.Now`，与审计时间同源）——
+  未来 `as_of` → `400 invalid_params`，0 行落库、既有行之 `head_revision` / 审计不动。
+  反证见 `TestCreate_RejectsFutureAsOfOnWritePath`（摘掉接线必红）。
+- `overnight_budget` 的阈值集未校准时**拒绝启用**：`approve` 路径已接 `ValidateForActivation`
+  （只拦「即将激活」的 draft/approved 两态；已 active 的重放保持幂等）→ `400 invalid_params`，
+  错误文本点名 `threshold_set_version`、当前校准白名单（今天为**空集**）、该版本负责的三个阈值与补法，
+  被拒时定义 / revision / 审计均不变。校准证据见 `reports/v2/E-V32-1/thresholds.md`。
 - `list_version_hash` 的**内容编码只有一份**（`contracts v0.13.0` 的 `risk.BlacklistList.Hash()`）：
   本仓写入/校验走 `BlacklistService.ListVersion` / `VerifyListVersion`，不再只做 64 位小写格式检查 —
   格式对、内容对不上（`ErrBlacklistHashMismatch`）同样是坏数据。

@@ -32,6 +32,7 @@
   临时登记一个版本后必须放行（用例结束即清理），避免把「未校准拒绝」写成无条件失败。
 
 **现状**：白名单为空 ⇒ 任何 `overnight_budget` 规则今天都无法启用。这是**预期行为**，不是缺陷。
+（2026-12-01：闸门已接进 `approve` 路径，`docs/api-schema.md` 里「未校准拒绝启用」不再是纸面承诺。）
 
 ## 3. 缺数据不变量（不是放行）
 
@@ -64,6 +65,6 @@ go test ./internal/repoguard -run TestV2Evidence -v         →  exit code: 0（
 | 缺口 | 原因 | 重开条件 |
 |---|---|---|
 | 阈值集**校准**本身 | `I-V32.P6` 事件研究属 W2；无样本外证据不得登记白名单 | W2 产出 `reports/v2/E-V32-4/event-study.md` 后，把版本登记进白名单并在此表更新状态 |
-| 阈值**落库**（`risk.rule_*` 表） | ~~`overnight_budget` 不在 `type CHECK` 词表内~~ **已解除（2026-12-01）**：两族已纳入词表，规则能落库；仍缺的是**启用闸门未接线**（`ValidateForActivation` 只在规则层与单测生效，`approve` 路径不调用） | 立单把闸门接到 approve / 激活路径，并同步 `docs/api-schema.md` §1.1 与 `docs/db-schema.md` §7.5 |
+| 阈值**落库**（`risk.rule_*` 表） | ~~`overnight_budget` 不在 `type CHECK` 词表内~~ **已解除（2026-12-01）**：两族已纳入词表，规则能落库；**启用闸门也已接线**（`approve` 调 `ValidateForActivation`，摘掉接线单测/真库腿必红） | 无需再动；本族真正剩余的只有校准证据本身（见 §2 现状） |
 | 盘前作业 / 动作 / 缺数据降级执行 | `I-V32.P3`（orch）与 `I-V32.P4/P5`（core）不在本仓、不在 W1 | 由各自仓的任务单承接；本仓只提供阈值真相与启用闸门 |
 | 海外盘前可见性 | ADR-049 D5 已裁「未覆盖」（`ingest_time` 不冒充盘前可见） | 不重开，按 ADR 记录接受边界 |
