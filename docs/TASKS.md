@@ -69,7 +69,7 @@ completed-2026-11-11: `RISK-CONTRACTS-SNAPSHOT-MIGRATION` ✅（快照形状 / �
 - **重开条件（如实登记）**：
   1. **名单版本内容寻址未落**：`risk.blacklist_entries` 今天按 `symbol` 一行存「当前在册」，没有 `list_id` / `list_version_hash` 列，也未做按版本的内容寻址存储；core 按 `list_version_hash` 解析名单（ADR-046 D4）需要的版本面归 `I-V31.P3/P5`。重开 = 盘前扫描立单时同批加列与快照发布，并同步 `docs/db-schema.md`。
   2. **订单闸门 / PIT / 缺数据降级三条腿**：归 core，本仓不改；重开条件见 §3.1。
-  3. **第 3 态四眼取舍**：`AUTH_INSECURE_EXPOSURE=loopback-published` 下所有调用方 actor 恒为 `open-access`，四眼原则会让审批恒 409（复核不可用）。这是「显式开放鉴权」的已知代价，不是缺陷；要复核就必须配 `JWT_SECRET`。重开 = 若主任要求第 3 态也能复核，须先裁决四眼豁免的口径（本仓不自行放宽）。
+  3. **第 3 态四眼取舍**：`AUTH_INSECURE_EXPOSURE=loopback-published` 下所有调用方 actor 恒为 `open-access`，四眼原则会让审批恒 409（复核不可用）。这是「显式开放鉴权」的已知代价，不是缺陷；要复核就必须配 `JWT_SECRET`。重开 = 若主任要求第 3 态也能复核，须先裁决四眼豁免的口径（本仓不自行放宽）。**真鉴权下的四眼行为未验证** —— 必测项已立为 §3.2（与 core「配 `JWT_SECRET` 后全闸复验」单联动），建成验过前复核面在第 1 态不得声称通过。
 
 ## 三、跨仓指针（不在本仓，勿双写）
 
@@ -93,6 +93,32 @@ completed-2026-11-11: `RISK-CONTRACTS-SNAPSHOT-MIGRATION` ✅（快照形状 / �
 > risk 侧已交付且**不重复施工**的相关内容：名单真相与审批面（`RISK-V2-W2-BLACKLIST-REVIEW`，`eee0e2f`）、
 > 两族规则参数与「未校准拒绝启用」闸门（`RISK-V2-W1-RULE-CONTRACT-EXT`，`27fbc02`）。
 > 三条 core 腿建成前，`E-V31-2` / `E-V31-3` / `E-V32-3` 在任何仓都**不得声称通过**。
+
+### 3.2 JWT 复验必测项：黑名单复核面的四眼（与 core「配 `JWT_SECRET` 后全闸复验」联动）
+
+> 背景：core 台账挂着「开放姿态（第 3 态）下验过无人干预、配 `JWT_SECRET` 后必须复验」那一条；
+> 本条是它在 risk 仓的**具体实例**，不能让结论只停在 `docs/api-schema.md` 的注释与 §二重开条件 3 里。
+> 建议挂到 core 复验单的「必测项」清单下（跨仓引用写 `tellurion-risk:path`，不双写正文）。
+
+**现状（如实登记）**：risk 侧复核面只在两种环境下验过——
+① 单测（`internal/httpapi/blacklist_review_test.go`，用 `X-Actor` 头注入身份，非真 JWT）；
+② 第 3 态（`AUTH_INSECURE_EXPOSURE=loopback-published`）下**所有**调用方 actor 恒为 `open-access`，
+四眼原则使审批/移除恒 `409 blacklist_review_conflict`。即：**「开放姿态下验过无人干预」不覆盖复核面，
+真鉴权下的四眼行为未经验过**。
+
+**必测项（第 1 态，`JWT_SECRET` 已配，真服务实跑）**：
+
+1. `POST /api/risk/blacklist/{symbol}/appeals`（trader A 的 token）→ `201`，`status=pending`；
+2. 同端点换 admin B → 新建一条被拒（同标的只许一条待决申诉）→ `409`；
+3. `POST …/appeals/{seq}/approve` 用 **A 的 token** → `409`（自批，四眼）；
+4. 同端点用 **B 的 token** → `200`，`status=approved`、`decided_by=B`、`decided_at` 非空；
+5. `POST …/removals` 用 **A 的 token** → `409`（申诉人不得自己执行移除）；
+6. 同端点用 **B 的 token** → `200`，`status=applied`；`GET …/reviews` 返回申诉 + 移除两条、`seq` 升序；
+7. 无 token → `401`；`viewer` 的 token 调 1/3/5 → `403`；`GET …/reviews` 用 `viewer` → `200`。
+
+**通过判据**：7 条全绿且库内 `risk.blacklist_entries.status='removed'`、`risk.blacklist_reviews` 两条留痕都在。
+**重开条件**：core 起「`JWT_SECRET` 全闸复验」隔离栈时同批执行；本仓不单独起栈（避免写窗口）。
+验收后把结果回填本节与 `reports/v2/E-V31-4/review.md`，并把 §二重开条件 3 从「未验证」改为实测结论。
 
 ## 维护本文件
 
