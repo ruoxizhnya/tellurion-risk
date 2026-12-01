@@ -42,10 +42,16 @@ func blacklistEntryFixture(now time.Time) BlacklistEntry {
 
 func seedActiveEntry(t *testing.T, svc *BlacklistService) BlacklistEntry {
 	t.Helper()
+	return seedActiveEntryInList(t, svc, DefaultBlacklistListID)
+}
+
+// seedActiveEntryInList 把条目写进指定名单（多名单用例与「找错名单」反例用）。
+func seedActiveEntryInList(t *testing.T, svc *BlacklistService, listID string) BlacklistEntry {
+	t.Helper()
 	entry := blacklistEntryFixture(blacklistReviewNow())
-	got, err := svc.UpsertEntry(context.Background(), entry)
+	got, err := svc.UpsertEntry(context.Background(), listID, entry)
 	if err != nil {
-		t.Fatalf("seed UpsertEntry: %v", err)
+		t.Fatalf("seed UpsertEntry(%s): %v", listID, err)
 	}
 	return got
 }
@@ -82,11 +88,11 @@ func TestBlacklistReviewDomain(t *testing.T) {
 		svc := newBlacklistSvc(t)
 		entry := blacklistEntryFixture(now)
 		entry.AnnounceTime = time.Time{}
-		if _, err := svc.UpsertEntry(ctx, entry); !errors.Is(err, ErrInvalidParams) {
+		if _, err := svc.UpsertEntry(ctx, DefaultBlacklistListID, entry); !errors.Is(err, ErrInvalidParams) {
 			t.Fatalf("want ErrInvalidParams for missing announce_time, got %v", err)
 		}
 		// 拒收就等于没入库：读不到，历史也没有。
-		if _, err := svc.Entry(ctx, entry.Symbol); !errors.Is(err, ErrBlacklistEntryNotFound) {
+		if _, err := svc.Entry(ctx, DefaultBlacklistListID, entry.Symbol); !errors.Is(err, ErrBlacklistEntryNotFound) {
 			t.Fatalf("rejected entry must not be stored, got %v", err)
 		}
 	})
@@ -95,7 +101,7 @@ func TestBlacklistReviewDomain(t *testing.T) {
 		svc := newBlacklistSvc(t)
 		entry := blacklistEntryFixture(now)
 		entry.AnnounceTime = now.Add(time.Minute)
-		if _, err := svc.UpsertEntry(ctx, entry); !errors.Is(err, ErrInvalidParams) {
+		if _, err := svc.UpsertEntry(ctx, DefaultBlacklistListID, entry); !errors.Is(err, ErrInvalidParams) {
 			t.Fatalf("want ErrInvalidParams for future announce_time（公告未发生不得入名单）, got %v", err)
 		}
 	})
@@ -123,7 +129,7 @@ func TestBlacklistReviewDomain(t *testing.T) {
 		if hist, err := svc.History(ctx, "600000.SH"); err != nil || len(hist) != 1 {
 			t.Fatalf("rejected removal must not be recorded: len=%d err=%v", len(hist), err)
 		}
-		entry, err := svc.Entry(ctx, "600000.SH")
+		entry, err := svc.Entry(ctx, DefaultBlacklistListID, "600000.SH")
 		if err != nil || entry.Status != BlacklistStatusActive {
 			t.Fatalf("entry must stay active after rejected removal: %+v err=%v", entry, err)
 		}
@@ -162,7 +168,7 @@ func TestBlacklistReviewDomain(t *testing.T) {
 			removal.ApprovalSeq != appeal.Seq || removal.Seq <= appeal.Seq {
 			t.Fatalf("removal record: %+v", removal)
 		}
-		entry, err = svc.Entry(ctx, "600000.SH")
+		entry, err = svc.Entry(ctx, DefaultBlacklistListID, "600000.SH")
 		if err != nil || entry.Status != BlacklistStatusRemoved {
 			t.Fatalf("entry must be removed: %+v err=%v", entry, err)
 		}
@@ -237,7 +243,7 @@ func TestBlacklistReviewDomain(t *testing.T) {
 		}); !errors.Is(err, ErrBlacklistReviewConflict) {
 			t.Fatalf("appellant must not execute the removal: want ErrBlacklistReviewConflict, got %v", err)
 		}
-		if entry, err := svc.Entry(ctx, "600000.SH"); err != nil || entry.Status != BlacklistStatusActive {
+		if entry, err := svc.Entry(ctx, DefaultBlacklistListID, "600000.SH"); err != nil || entry.Status != BlacklistStatusActive {
 			t.Fatalf("entry must stay active: %+v err=%v", entry, err)
 		}
 	})
@@ -251,10 +257,10 @@ func TestBlacklistReviewDomain(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Remove: %v", err)
 		}
-		if _, err := svc.UpsertEntry(ctx, blacklistEntryFixture(now)); !errors.Is(err, ErrBlacklistReviewConflict) {
+		if _, err := svc.UpsertEntry(ctx, DefaultBlacklistListID, blacklistEntryFixture(now)); !errors.Is(err, ErrBlacklistReviewConflict) {
 			t.Fatalf("re-ingest of a removed entry must be rejected（不许绕过审批复活）, got %v", err)
 		}
-		if entry, err := svc.Entry(ctx, "600000.SH"); err != nil || entry.Status != BlacklistStatusRemoved {
+		if entry, err := svc.Entry(ctx, DefaultBlacklistListID, "600000.SH"); err != nil || entry.Status != BlacklistStatusRemoved {
 			t.Fatalf("entry must stay removed: %+v err=%v", entry, err)
 		}
 	})
@@ -279,10 +285,10 @@ func TestMemoryBlacklistStoreDirect(t *testing.T) {
 	store := NewMemoryBlacklistStore()
 
 	entry := blacklistEntryFixture(now)
-	if err := store.PutBlacklistEntry(ctx, entry, now); err != nil {
+	if err := store.PutBlacklistEntry(ctx, DefaultBlacklistListID, entry, now); err != nil {
 		t.Fatalf("PutBlacklistEntry: %v", err)
 	}
-	got, err := store.GetBlacklistEntry(ctx, entry.Symbol)
+	got, err := store.GetBlacklistEntry(ctx, DefaultBlacklistListID, entry.Symbol)
 	if err != nil || got.Symbol != entry.Symbol || got.EffectiveFrom.IsZero() {
 		t.Fatalf("GetBlacklistEntry: %+v err=%v", got, err)
 	}
@@ -310,7 +316,7 @@ func TestMemoryBlacklistStoreDirect(t *testing.T) {
 		t.Fatalf("ListBlacklistReviews: %+v err=%v", revs, err)
 	}
 
-	if _, err := store.GetBlacklistEntry(ctx, "000001.SZ"); !errors.Is(err, ErrBlacklistEntryNotFound) {
+	if _, err := store.GetBlacklistEntry(ctx, DefaultBlacklistListID, "000001.SZ"); !errors.Is(err, ErrBlacklistEntryNotFound) {
 		t.Fatalf("missing entry: want ErrBlacklistEntryNotFound, got %v", err)
 	}
 	if _, err := store.GetBlacklistReview(ctx, entry.Symbol, 99); !errors.Is(err, ErrBlacklistReviewNotFound) {

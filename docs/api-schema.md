@@ -167,6 +167,9 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds
 - `list_version_hash` 的**内容编码只有一份**（`contracts v0.13.0` 的 `risk.BlacklistList.Hash()`）：
   本仓写入/校验走 `BlacklistService.ListVersion` / `VerifyListVersion`，不再只做 64 位小写格式检查 —
   格式对、内容对不上（`ErrBlacklistHashMismatch`）同样是坏数据。
+  取数口径（2026-12-01，`I-V31.P3`）：两方法按 `list_id` 取**该名单**条目再派生 hash（`list_id` 不参与 hash，
+  但决定哪些条目算这份名单）；`list_id` 缺失/全空白 → `400 invalid_params`（不设「空串 → default」的隐式兜底）。
+  名单条目表主键为 `(list_id, symbol)`：同一 symbol 可以同时属于多份名单，互不覆盖。
 - **落库（2026-12-01）**：本节两族**已可落** `risk.rule_*` 表（`type CHECK` 已纳入这两个取值；
   库侧不缺列，params 全在 JSONB）；判据与「能存 ≠ 能启用」的证据见 `db-schema.md` §7.5 与
   `internal/pgstore/families_pg_test.go`。

@@ -114,7 +114,8 @@ var migrationStatements = []string{
 	// 入库硬约束与 BlacklistEntry.Validate 同口径：原因 / 来源 / 公告时间 / 有效期缺一不可；
 	// effective_from/expires_at 构成左闭右开生效窗口——「入库」不等于「已生效」。
 	`CREATE TABLE IF NOT EXISTS risk.blacklist_entries (
-		symbol          TEXT PRIMARY KEY CHECK (btrim(symbol) <> ''),
+		list_id         TEXT NOT NULL CHECK (btrim(list_id) <> ''),
+		symbol          TEXT NOT NULL CHECK (btrim(symbol) <> ''),
 		reason          TEXT NOT NULL CHECK (btrim(reason) <> ''),
 		source          TEXT NOT NULL CHECK (btrim(source) <> ''),
 		announce_time   TIMESTAMPTZ NOT NULL,
@@ -124,14 +125,19 @@ var migrationStatements = []string{
 		reviewer        TEXT NOT NULL DEFAULT '',
 		status          TEXT NOT NULL CHECK (status IN ('active','removed')),
 		updated_at      TIMESTAMPTZ NOT NULL,
-		CHECK (expires_at > effective_from)
+		CHECK (expires_at > effective_from),
+		PRIMARY KEY (list_id, symbol)
 	)`,
 
 	// blacklist_reviews 是复核留痕（V-31.P6）：append-only，申诉与移除共用一张表。
 	// removal 必须带 approval_seq 指向已批准的申诉 ⇒「无审批移除」在库层也不可表达。
+	//
+	// 不引用 risk.blacklist_entries(symbol)：`I-V31.P3` 起条目主键是 (list_id, symbol)，
+	// symbol 单独不再唯一，FK 无法表达「留痕属于哪份名单的哪个 symbol」；而且留痕是审计记录，
+	// 不该因为条目被 removed / 重建而受引用约束（历史不能被级联或拒写）。
 	`CREATE TABLE IF NOT EXISTS risk.blacklist_reviews (
 		seq          BIGSERIAL PRIMARY KEY,
-		symbol       TEXT NOT NULL REFERENCES risk.blacklist_entries(symbol),
+		symbol       TEXT NOT NULL,
 		kind         TEXT NOT NULL CHECK (kind IN ('appeal','removal')),
 		status       TEXT NOT NULL CHECK (status IN ('pending','approved','applied')),
 		reason       TEXT NOT NULL CHECK (btrim(reason) <> ''),
@@ -225,6 +231,67 @@ var migrationStatements = []string{
 			ALTER TABLE risk.rule_revisions ADD CONSTRAINT rule_revisions_type_check
 				CHECK (type IN ('position_sizing','stop_loss','regime','take_profit','parameter_bounds',
 				                'governance_blacklist','overnight_budget'));
+		END IF;
+	END
+	$$`,
+
+	// blacklist_entries 加 list_id（I-V31.P3 名单版本内容寻址，2026-12-01）：
+	// 旧行归到 'default'（`rule.DefaultBlacklistListID`）——**明确定义的历史归属**，不留空串
+	// 让下游猜名单归属；加完立刻撤掉默认值，新写入必须显式给 list_id（空串由 CHECK 拒）。
+	// 可重放：ADD COLUMN IF NOT EXISTS / ALTER COLUMN DROP DEFAULT 都是幂等的。
+	`ALTER TABLE risk.blacklist_entries ADD COLUMN IF NOT EXISTS list_id TEXT NOT NULL DEFAULT 'default'`,
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'risk' AND table_name = 'blacklist_entries'
+			  AND column_name = 'list_id' AND column_default IS NULL
+		) THEN
+			ALTER TABLE risk.blacklist_entries ALTER COLUMN list_id DROP DEFAULT;
+		END IF;
+	END
+	$$`,
+	// 旧库的 ADD COLUMN 不会带上列级 CHECK：补一条同名的（空库由上面 CREATE TABLE 自动生成同名约束）。
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conrelid = 'risk.blacklist_entries'::regclass
+			  AND conname = 'blacklist_entries_list_id_check'
+		) THEN
+			ALTER TABLE risk.blacklist_entries
+				ADD CONSTRAINT blacklist_entries_list_id_check CHECK (btrim(list_id) <> '');
+		END IF;
+	END
+	$$`,
+	// 复核留痕对条目 symbol 的外键随主键换复合而不可表达（symbol 单独不再唯一），
+	// 且留痕是审计记录不该被条目生命周期约束：旧库显式摘掉（新库已不再建）。
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conrelid = 'risk.blacklist_reviews'::regclass
+			  AND conname = 'blacklist_reviews_symbol_fkey'
+		) THEN
+			RETURN;
+		END IF;
+		ALTER TABLE risk.blacklist_reviews DROP CONSTRAINT blacklist_reviews_symbol_fkey;
+	END
+	$$`,
+	// 主键从 (symbol) 换成 (list_id, symbol)：同一标的可以同时属于多份名单（互不覆盖）。
+	// 可重放：先看现有主键定义是否已含 list_id，已含即 no-op；drop+add 在同一隐式事务里，
+	// 没有「无主键」的时间窗；旧行全在同一份名单内，故复合主键必然可建。
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (
+			SELECT 1 FROM pg_constraint
+			WHERE conrelid = 'risk.blacklist_entries'::regclass
+			  AND contype = 'p'
+			  AND pg_get_constraintdef(oid) LIKE '%list_id%'
+		) THEN
+			ALTER TABLE risk.blacklist_entries DROP CONSTRAINT IF EXISTS blacklist_entries_pkey;
+			ALTER TABLE risk.blacklist_entries
+				ADD CONSTRAINT blacklist_entries_pkey PRIMARY KEY (list_id, symbol);
 		END IF;
 	END
 	$$`,

@@ -34,6 +34,15 @@ const (
 	ReviewStatusApplied  = "applied"
 )
 
+// DefaultBlacklistListID 是「旧行归到哪」与「复核面今天钉在哪」的明确定义。
+//
+// 两个用途都不是「新写入的隐式默认」：写入路径（`UpsertEntry`）必须显式给 list_id，
+// 空串一律 `ErrInvalidParams` —— 让下游猜名单归属正是 `I-V31.P3` 要消掉的那类缺陷。
+//   - 迁移：`I-V31.P3` 之前 `risk.blacklist_entries` 没有 list_id，旧行全部归属这份名单；
+//   - 复核面：申诉 / 移除 / 历史今天只按 symbol 寻址（URL 没有名单维度），因此钉在默认名单；
+//     多名单复核随盘前扫描立单再扩 URL，届时删掉这层钉法。
+const DefaultBlacklistListID = "default"
+
 // BlacklistReview 是一条复核留痕（申诉或移除）。
 //
 // `ApprovalSeq` 只在 removal 上有值，指向作为审批依据的申诉行；这让「移除是否有审批」
@@ -58,11 +67,12 @@ type BlacklistReview struct {
 // Tx 语义与 Store.Tx 相同：读-改-写在事务内完成，fn 返回错误整笔回滚。
 // 复核是低频率的管理操作，但「判状态 → 落库」必须是原子的：并发移除不能双写。
 type BlacklistStore interface {
-	GetBlacklistEntry(ctx context.Context, symbol string) (BlacklistEntry, error)
-	PutBlacklistEntry(ctx context.Context, entry BlacklistEntry, updatedAt time.Time) error
-	// ListBlacklistEntries 返回全部条目（按 symbol 升序）：名单内容寻址的唯一读面，
-	// `ListVersion` / `VerifyListVersion` 靠它重建「这份名单的内容」。
-	ListBlacklistEntries(ctx context.Context) ([]BlacklistEntry, error)
+	GetBlacklistEntry(ctx context.Context, listID, symbol string) (BlacklistEntry, error)
+	PutBlacklistEntry(ctx context.Context, listID string, entry BlacklistEntry, updatedAt time.Time) error
+	// ListBlacklistEntries 返回**某一份名单**的全部条目（按 symbol 升序）：名单内容寻址的唯一读面。
+	// `ListVersion` / `VerifyListVersion` 靠它重建「这份名单的内容」——必须按 list_id 过滤，
+	// 否则多份名单会派生出同一个 hash（格式对、内容错）。
+	ListBlacklistEntries(ctx context.Context, listID string) ([]BlacklistEntry, error)
 	// AppendBlacklistReview 追加一条留痕并返回序号（全局单调，历史按它排序）。
 	AppendBlacklistReview(ctx context.Context, rec BlacklistReview) (int64, error)
 	GetBlacklistReview(ctx context.Context, symbol string, seq int64) (BlacklistReview, error)
@@ -73,6 +83,9 @@ type BlacklistStore interface {
 }
 
 // MemoryBlacklistStore 是进程内实现（测试 / 本地开发；重启即丢，不得用于生产）。
+//
+// entries 以 `list_id\x00symbol` 为键（与库侧 `PRIMARY KEY (list_id, symbol)` 同语义）：
+// 同一个 symbol 可以同时存在于多份名单，互不覆盖。
 type MemoryBlacklistStore struct {
 	mu      sync.Mutex
 	entries map[string]BlacklistEntry
@@ -126,12 +139,12 @@ type memoryBlacklistTx struct{ m *MemoryBlacklistStore }
 
 func (t memoryBlacklistTx) Tx(_ context.Context, fn func(BlacklistStore) error) error { return fn(t) }
 
-func (t memoryBlacklistTx) GetBlacklistEntry(_ context.Context, symbol string) (BlacklistEntry, error) {
-	return t.m.getEntry(symbol)
+func (t memoryBlacklistTx) GetBlacklistEntry(_ context.Context, listID, symbol string) (BlacklistEntry, error) {
+	return t.m.getEntry(listID, symbol)
 }
 
-func (t memoryBlacklistTx) PutBlacklistEntry(_ context.Context, entry BlacklistEntry, _ time.Time) error {
-	t.m.entries[entry.Symbol] = entry
+func (t memoryBlacklistTx) PutBlacklistEntry(_ context.Context, listID string, entry BlacklistEntry, _ time.Time) error {
+	t.m.putEntry(listID, entry)
 	return nil
 }
 
@@ -151,16 +164,23 @@ func (t memoryBlacklistTx) ListBlacklistReviews(_ context.Context, symbol string
 	return t.m.listReviews(symbol), nil
 }
 
-func (t memoryBlacklistTx) ListBlacklistEntries(_ context.Context) ([]BlacklistEntry, error) {
-	return t.m.listEntries(), nil
+func (t memoryBlacklistTx) ListBlacklistEntries(_ context.Context, listID string) ([]BlacklistEntry, error) {
+	return t.m.listEntries(listID), nil
 }
 
-func (m *MemoryBlacklistStore) getEntry(symbol string) (BlacklistEntry, error) {
-	entry, ok := m.entries[symbol]
+// entryKey 把 (list_id, symbol) 折成内存键；`\x00` 不会出现在任一取值里（两段都被 btrim 校验非空）。
+func entryKey(listID, symbol string) string { return listID + "\x00" + symbol }
+
+func (m *MemoryBlacklistStore) getEntry(listID, symbol string) (BlacklistEntry, error) {
+	entry, ok := m.entries[entryKey(listID, symbol)]
 	if !ok {
-		return BlacklistEntry{}, fmt.Errorf("%w: %s", ErrBlacklistEntryNotFound, symbol)
+		return BlacklistEntry{}, fmt.Errorf("%w: %s/%s", ErrBlacklistEntryNotFound, listID, symbol)
 	}
 	return entry, nil
+}
+
+func (m *MemoryBlacklistStore) putEntry(listID string, entry BlacklistEntry) {
+	m.entries[entryKey(listID, entry.Symbol)] = entry
 }
 
 func (m *MemoryBlacklistStore) appendReview(rec BlacklistReview) (int64, error) {
@@ -196,28 +216,30 @@ func (m *MemoryBlacklistStore) listReviews(symbol string) []BlacklistReview {
 	return out
 }
 
-// listEntries 返回全部条目（按 symbol 升序，便于对拍与稳定输出）。
-func (m *MemoryBlacklistStore) listEntries() []BlacklistEntry {
+// listEntries 返回某份名单的全部条目（按 symbol 升序，便于对拍与稳定输出）。
+func (m *MemoryBlacklistStore) listEntries(listID string) []BlacklistEntry {
 	out := make([]BlacklistEntry, 0, len(m.entries))
-	for _, entry := range m.entries {
-		out = append(out, entry)
+	for key, entry := range m.entries {
+		if strings.HasPrefix(key, listID+"\x00") {
+			out = append(out, entry)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Symbol < out[j].Symbol })
 	return out
 }
 
-// GetBlacklistEntry 返回名单条目。
-func (m *MemoryBlacklistStore) GetBlacklistEntry(_ context.Context, symbol string) (BlacklistEntry, error) {
+// GetBlacklistEntry 返回某份名单的条目。
+func (m *MemoryBlacklistStore) GetBlacklistEntry(_ context.Context, listID, symbol string) (BlacklistEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.getEntry(symbol)
+	return m.getEntry(listID, symbol)
 }
 
-// PutBlacklistEntry 按 symbol 覆盖写条目。
-func (m *MemoryBlacklistStore) PutBlacklistEntry(_ context.Context, entry BlacklistEntry, _ time.Time) error {
+// PutBlacklistEntry 按 (list_id, symbol) 覆盖写条目。
+func (m *MemoryBlacklistStore) PutBlacklistEntry(_ context.Context, listID string, entry BlacklistEntry, _ time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.entries[entry.Symbol] = entry
+	m.putEntry(listID, entry)
 	return nil
 }
 
@@ -249,11 +271,11 @@ func (m *MemoryBlacklistStore) ListBlacklistReviews(_ context.Context, symbol st
 	return m.listReviews(symbol), nil
 }
 
-// ListBlacklistEntries 返回全部条目（按 symbol 升序）。
-func (m *MemoryBlacklistStore) ListBlacklistEntries(_ context.Context) ([]BlacklistEntry, error) {
+// ListBlacklistEntries 返回某份名单的全部条目（按 symbol 升序）。
+func (m *MemoryBlacklistStore) ListBlacklistEntries(_ context.Context, listID string) ([]BlacklistEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.listEntries(), nil
+	return m.listEntries(listID), nil
 }
 
 // BlacklistOptions 构造 BlacklistService。
@@ -282,13 +304,20 @@ func NewBlacklistService(opts BlacklistOptions) (*BlacklistService, error) {
 
 // UpsertEntry 是名单条目的入库入口（盘前扫描 / 事件源写入）。
 //
+// `listID` 必填：条目归属哪份名单是写入方的事，不设隐式默认（迁移给旧行的 `default`
+// 只是历史归属，不是新写入的兜底）。空串 / 全空白一律拒，避免把条目写进「没人认领」的名单。
+//
 // 两条 fail-closed 判定在 Validate 之外，因为它们需要时钟与既有状态：
 //   - `announce_time` 不得为未来：公告还没发生就入名单 = 提前使用未公开信息；
 //   - 已 removed 的条目不得被 ingest 静默复活：复活要么是源数据错误，要么是想
 //     绕过复核审批 —— 两者都必须先走申诉/审批，不能靠重放 ingest 把状态改回去。
 //
 // 只接受 `active` 状态：`removed` 只能由复核流程产生。
-func (s *BlacklistService) UpsertEntry(ctx context.Context, entry BlacklistEntry) (BlacklistEntry, error) {
+func (s *BlacklistService) UpsertEntry(ctx context.Context, listID string, entry BlacklistEntry) (BlacklistEntry, error) {
+	normalized, err := normalizeListID(listID)
+	if err != nil {
+		return BlacklistEntry{}, err
+	}
 	entry.Symbol = strings.TrimSpace(entry.Symbol)
 	entry.Reason = strings.TrimSpace(entry.Reason)
 	entry.Source = strings.TrimSpace(entry.Source)
@@ -309,8 +338,8 @@ func (s *BlacklistService) UpsertEntry(ctx context.Context, entry BlacklistEntry
 			"%w: blacklist entry %s announce_time %s is in the future（公告未发生不得入名单）",
 			ErrInvalidParams, entry.Symbol, entry.AnnounceTime.Format(time.RFC3339))
 	}
-	err := s.store.Tx(ctx, func(st BlacklistStore) error {
-		existing, err := st.GetBlacklistEntry(ctx, entry.Symbol)
+	err = s.store.Tx(ctx, func(st BlacklistStore) error {
+		existing, err := st.GetBlacklistEntry(ctx, normalized, entry.Symbol)
 		switch {
 		case err == nil:
 			if existing.Status == BlacklistStatusRemoved {
@@ -322,7 +351,7 @@ func (s *BlacklistService) UpsertEntry(ctx context.Context, entry BlacklistEntry
 		default:
 			return err
 		}
-		return st.PutBlacklistEntry(ctx, entry, now)
+		return st.PutBlacklistEntry(ctx, normalized, entry, now)
 	})
 	if err != nil {
 		return BlacklistEntry{}, err
@@ -330,42 +359,67 @@ func (s *BlacklistService) UpsertEntry(ctx context.Context, entry BlacklistEntry
 	return entry, nil
 }
 
-// Entry 返回名单条目（命中判定与测试读路径）。
-func (s *BlacklistService) Entry(ctx context.Context, symbol string) (BlacklistEntry, error) {
+// Entry 返回某份名单的条目（命中判定与测试读路径）。
+func (s *BlacklistService) Entry(ctx context.Context, listID, symbol string) (BlacklistEntry, error) {
+	normalized, err := normalizeListID(listID)
+	if err != nil {
+		return BlacklistEntry{}, err
+	}
 	symbol = strings.TrimSpace(symbol)
 	if symbol == "" {
 		return BlacklistEntry{}, fmt.Errorf("%w: symbol is required", ErrInvalidParams)
 	}
-	return s.store.GetBlacklistEntry(ctx, symbol)
+	return s.store.GetBlacklistEntry(ctx, normalized, symbol)
 }
 
-// ListVersion 由本仓名单内容派生 `list_version_hash`（写入侧自校验的唯一入口）。
+// normalizeListID 是名单标识的唯一清洗口径：trim 后不得为空。
+//
+// 供降级不用于「空串 → default」：那会让「谁该在名单 A」这类问题重新变成猜测。
+func normalizeListID(listID string) (string, error) {
+	normalized := strings.TrimSpace(listID)
+	if normalized == "" {
+		return "", fmt.Errorf("%w: blacklist list_id is required（条目与名单版本都必须指名名单）", ErrInvalidParams)
+	}
+	return normalized, nil
+}
+
+// ListVersion 由**某一份名单**的内容派生 `list_version_hash`（写入侧自校验的唯一入口）。
 //
 // 编码委托 `contracts/risk.BlacklistList.Hash()`（ADR-040 D2）：发布规则前用它
 // 得到要写进 `governance_blacklist.params` 的 hash，consumer（core）按同一实现
-// 重新派生即可逐字节对上。`listID` 不参与 hash（内容寻址对象是条目本身）。
+// 重新派生即可逐字节对上。`listID` 不参与 hash（内容寻址对象是条目本身），
+// 但它决定**哪些条目算这份名单的内容**。
 //
-// 内容口径（今天）：`risk.blacklist_entries` 按 symbol 一行存「当前在册」，没有
-// `list_id` 列，故本方法把整张表当作这份名单的内容；多名单分组随 `I-V31.P3/P5`
-// 立单（同 `docs/TASKS.md` 的重开条件），届时按 list_id 过滤即可，编码不变。
+// 内容口径（`I-V31.P3`）：`risk.blacklist_entries` 按 `(list_id, symbol)` 一行存
+// 「该名单的在册条目」，本方法只取 `listID` 那一份。不按 list_id 过滤时，多份名单
+// 会派生出同一个 hash —— 格式对、内容错，consumer 验得过却拿到错的名单。
 func (s *BlacklistService) ListVersion(ctx context.Context, listID string) (string, error) {
-	entries, err := s.store.ListBlacklistEntries(ctx)
+	normalized, err := normalizeListID(listID)
 	if err != nil {
 		return "", err
 	}
-	return BlacklistListHash(BlacklistList{ListID: strings.TrimSpace(listID), Entries: entries})
+	entries, err := s.store.ListBlacklistEntries(ctx, normalized)
+	if err != nil {
+		return "", err
+	}
+	return BlacklistListHash(BlacklistList{ListID: normalized, Entries: entries})
 }
 
-// VerifyListVersion 用本仓名单内容重新派生，与声称的 `list_version_hash` 比对。
+// VerifyListVersion 用**同一份名单**的内容重新派生，与声称的 `list_version_hash` 比对。
 //
 // 这是「不再只校验 64 位小写格式」的落点：格式对、内容对不上同样是坏数据，
 // 必须 fail-closed（ErrBlacklistHashMismatch），不许当成「没有名单」放过去。
+// 名单本身指错了（listID 不存在）也会派生出另一份 hash —— 缺版本与错版本都不会被放过。
 func (s *BlacklistService) VerifyListVersion(ctx context.Context, listID, claimed string) error {
-	entries, err := s.store.ListBlacklistEntries(ctx)
+	normalized, err := normalizeListID(listID)
 	if err != nil {
 		return err
 	}
-	return VerifyBlacklistListHash(claimed, BlacklistList{ListID: strings.TrimSpace(listID), Entries: entries})
+	entries, err := s.store.ListBlacklistEntries(ctx, normalized)
+	if err != nil {
+		return err
+	}
+	return VerifyBlacklistListHash(claimed, BlacklistList{ListID: normalized, Entries: entries})
 }
 
 // AppealRequest 提交申诉：理由必填，actor 来自鉴权 claims（不由请求体自报）。
@@ -383,7 +437,7 @@ func (s *BlacklistService) SubmitAppeal(ctx context.Context, req AppealRequest) 
 	}
 	var rec BlacklistReview
 	err := s.store.Tx(ctx, func(st BlacklistStore) error {
-		entry, err := st.GetBlacklistEntry(ctx, symbol)
+		entry, err := st.GetBlacklistEntry(ctx, DefaultBlacklistListID, symbol)
 		if err != nil {
 			return err
 		}
@@ -484,7 +538,7 @@ func (s *BlacklistService) Remove(ctx context.Context, req RemovalRequest) (Blac
 	}
 	var rec BlacklistReview
 	err := s.store.Tx(ctx, func(st BlacklistStore) error {
-		entry, err := st.GetBlacklistEntry(ctx, symbol)
+		entry, err := st.GetBlacklistEntry(ctx, DefaultBlacklistListID, symbol)
 		if err != nil {
 			return err
 		}
@@ -531,7 +585,7 @@ func (s *BlacklistService) Remove(ctx context.Context, req RemovalRequest) (Blac
 		}
 		rec.Seq = seq
 		entry.Status = BlacklistStatusRemoved
-		return st.PutBlacklistEntry(ctx, entry, now)
+		return st.PutBlacklistEntry(ctx, DefaultBlacklistListID, entry, now)
 	})
 	if err != nil {
 		return BlacklistReview{}, err

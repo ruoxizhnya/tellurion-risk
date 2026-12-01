@@ -49,15 +49,15 @@ func scanBlacklistEntry(row rowScanner) (rule.BlacklistEntry, error) {
 	return entry, nil
 }
 
-// getBlacklistEntry 读条目；事务内加行锁，避免并发复核读到半改状态。
-func getBlacklistEntry(ctx context.Context, q querier, symbol string, forUpdate bool) (rule.BlacklistEntry, error) {
-	query := `SELECT ` + blacklistEntryCols + ` FROM risk.blacklist_entries WHERE symbol = $1`
+// getBlacklistEntry 读某份名单的条目；事务内加行锁，避免并发复核读到半改状态。
+func getBlacklistEntry(ctx context.Context, q querier, listID, symbol string, forUpdate bool) (rule.BlacklistEntry, error) {
+	query := `SELECT ` + blacklistEntryCols + ` FROM risk.blacklist_entries WHERE list_id = $1 AND symbol = $2`
 	if forUpdate {
 		query += ` FOR UPDATE`
 	}
-	entry, err := scanBlacklistEntry(q.QueryRowContext(ctx, query, symbol))
+	entry, err := scanBlacklistEntry(q.QueryRowContext(ctx, query, listID, symbol))
 	if errors.Is(err, sql.ErrNoRows) {
-		return rule.BlacklistEntry{}, fmt.Errorf("%w: %s", rule.ErrBlacklistEntryNotFound, symbol)
+		return rule.BlacklistEntry{}, fmt.Errorf("%w: %s/%s", rule.ErrBlacklistEntryNotFound, listID, symbol)
 	}
 	if err != nil {
 		return rule.BlacklistEntry{}, err
@@ -65,10 +65,11 @@ func getBlacklistEntry(ctx context.Context, q querier, symbol string, forUpdate 
 	return entry, nil
 }
 
-// listBlacklistEntries 返回全部条目（按 symbol 升序）：名单内容寻址的读面。
-func listBlacklistEntries(ctx context.Context, q querier) ([]rule.BlacklistEntry, error) {
+// listBlacklistEntries 返回某一份名单的全部条目（按 symbol 升序）：名单内容寻址的读面。
+// 必须带 list_id 过滤：漏掉它就是多份名单共用一个内容 hash。
+func listBlacklistEntries(ctx context.Context, q querier, listID string) ([]rule.BlacklistEntry, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT `+blacklistEntryCols+` FROM risk.blacklist_entries ORDER BY symbol`)
+		`SELECT `+blacklistEntryCols+` FROM risk.blacklist_entries WHERE list_id = $1 ORDER BY symbol`, listID)
 	if err != nil {
 		return nil, err
 	}
@@ -84,12 +85,12 @@ func listBlacklistEntries(ctx context.Context, q querier) ([]rule.BlacklistEntry
 	return out, rows.Err()
 }
 
-func putBlacklistEntry(ctx context.Context, q querier, entry rule.BlacklistEntry, updatedAt time.Time) error {
+func putBlacklistEntry(ctx context.Context, q querier, listID string, entry rule.BlacklistEntry, updatedAt time.Time) error {
 	_, err := q.ExecContext(ctx, `
 		INSERT INTO risk.blacklist_entries
-			(symbol, reason, source, announce_time, effective_from, expires_at, severity, reviewer, status, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		ON CONFLICT (symbol) DO UPDATE SET
+			(list_id, symbol, reason, source, announce_time, effective_from, expires_at, severity, reviewer, status, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		ON CONFLICT (list_id, symbol) DO UPDATE SET
 			reason         = EXCLUDED.reason,
 			source         = EXCLUDED.source,
 			announce_time  = EXCLUDED.announce_time,
@@ -99,7 +100,7 @@ func putBlacklistEntry(ctx context.Context, q querier, entry rule.BlacklistEntry
 			reviewer       = EXCLUDED.reviewer,
 			status         = EXCLUDED.status,
 			updated_at     = EXCLUDED.updated_at`,
-		entry.Symbol, entry.Reason, entry.Source, entry.AnnounceTime, entry.EffectiveFrom,
+		listID, entry.Symbol, entry.Reason, entry.Source, entry.AnnounceTime, entry.EffectiveFrom,
 		entry.ExpiresAt, entry.Severity, entry.Reviewer, entry.Status, updatedAt)
 	return err
 }
@@ -190,14 +191,14 @@ func listBlacklistReviews(ctx context.Context, q querier, symbol string) ([]rule
 	return out, rows.Err()
 }
 
-// GetBlacklistEntry 返回名单条目。
-func (s *BlacklistStore) GetBlacklistEntry(ctx context.Context, symbol string) (rule.BlacklistEntry, error) {
-	return getBlacklistEntry(ctx, s.db, symbol, false)
+// GetBlacklistEntry 返回某份名单的条目。
+func (s *BlacklistStore) GetBlacklistEntry(ctx context.Context, listID, symbol string) (rule.BlacklistEntry, error) {
+	return getBlacklistEntry(ctx, s.db, listID, symbol, false)
 }
 
-// PutBlacklistEntry 按 symbol upsert 条目。
-func (s *BlacklistStore) PutBlacklistEntry(ctx context.Context, entry rule.BlacklistEntry, updatedAt time.Time) error {
-	return putBlacklistEntry(ctx, s.db, entry, updatedAt)
+// PutBlacklistEntry 按 (list_id, symbol) upsert 条目。
+func (s *BlacklistStore) PutBlacklistEntry(ctx context.Context, listID string, entry rule.BlacklistEntry, updatedAt time.Time) error {
+	return putBlacklistEntry(ctx, s.db, listID, entry, updatedAt)
 }
 
 // AppendBlacklistReview 追加留痕并返回序号。
@@ -220,18 +221,18 @@ func (s *BlacklistStore) ListBlacklistReviews(ctx context.Context, symbol string
 	return listBlacklistReviews(ctx, s.db, symbol)
 }
 
-// ListBlacklistEntries 返回全部名单条目（按 symbol 升序）。
-func (s *BlacklistStore) ListBlacklistEntries(ctx context.Context) ([]rule.BlacklistEntry, error) {
-	return listBlacklistEntries(ctx, s.db)
+// ListBlacklistEntries 返回某份名单的条目（按 symbol 升序）。
+func (s *BlacklistStore) ListBlacklistEntries(ctx context.Context, listID string) ([]rule.BlacklistEntry, error) {
+	return listBlacklistEntries(ctx, s.db, listID)
 }
 
 // 事务视图：读加行锁（并发复核不会双写），写复用同一组语句。
-func (t *blacklistTx) GetBlacklistEntry(ctx context.Context, symbol string) (rule.BlacklistEntry, error) {
-	return getBlacklistEntry(ctx, t.q, symbol, true)
+func (t *blacklistTx) GetBlacklistEntry(ctx context.Context, listID, symbol string) (rule.BlacklistEntry, error) {
+	return getBlacklistEntry(ctx, t.q, listID, symbol, true)
 }
 
-func (t *blacklistTx) PutBlacklistEntry(ctx context.Context, entry rule.BlacklistEntry, updatedAt time.Time) error {
-	return putBlacklistEntry(ctx, t.q, entry, updatedAt)
+func (t *blacklistTx) PutBlacklistEntry(ctx context.Context, listID string, entry rule.BlacklistEntry, updatedAt time.Time) error {
+	return putBlacklistEntry(ctx, t.q, listID, entry, updatedAt)
 }
 
 func (t *blacklistTx) AppendBlacklistReview(ctx context.Context, rec rule.BlacklistReview) (int64, error) {
@@ -250,6 +251,6 @@ func (t *blacklistTx) ListBlacklistReviews(ctx context.Context, symbol string) (
 	return listBlacklistReviews(ctx, t.q, symbol)
 }
 
-func (t *blacklistTx) ListBlacklistEntries(ctx context.Context) ([]rule.BlacklistEntry, error) {
-	return listBlacklistEntries(ctx, t.q)
+func (t *blacklistTx) ListBlacklistEntries(ctx context.Context, listID string) ([]rule.BlacklistEntry, error) {
+	return listBlacklistEntries(ctx, t.q, listID)
 }

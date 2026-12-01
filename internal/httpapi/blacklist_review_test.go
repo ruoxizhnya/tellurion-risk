@@ -26,7 +26,7 @@ func TestBlacklistReview(t *testing.T) {
 
 	// 名单条目由盘前扫描 / 事件源写入（本切片走领域入口）。
 	now := blacklistHTTPNow()
-	if _, err := h.svc.UpsertEntry(context.Background(), rule.BlacklistEntry{
+	if _, err := h.svc.UpsertEntry(context.Background(), rule.DefaultBlacklistListID, rule.BlacklistEntry{
 		Symbol:        symbol,
 		Reason:        "立案调查（公告 2026-11-29）",
 		Source:        "sse.announcement",
@@ -234,7 +234,7 @@ func (h *blacklistHarness) history(t *testing.T, symbol string) reviewsWire {
 
 func (h *blacklistHarness) entry(t *testing.T, symbol string) rule.BlacklistEntry {
 	t.Helper()
-	entry, err := h.svc.Entry(context.Background(), symbol)
+	entry, err := h.svc.Entry(context.Background(), rule.DefaultBlacklistListID, symbol)
 	if err != nil {
 		t.Fatalf("Entry(%s): %v", symbol, err)
 	}

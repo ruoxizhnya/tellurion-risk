@@ -538,6 +538,10 @@ func TestMigrations_PinTheAdjudicatedShape(t *testing.T) {
 		// 另两族落库（V-31.P2 / V-32.P2）：同一模式追加，词表补齐 v2 三族。
 		"'governance_blacklist','overnight_budget'",
 		"pg_get_constraintdef(oid) LIKE '%governance_blacklist%'",
+		// 名单版本内容寻址（I-V31.P3）：旧行归 default、列非空、主键换 (list_id, symbol)。
+		"ADD COLUMN IF NOT EXISTS list_id TEXT NOT NULL DEFAULT 'default'",
+		"blacklist_entries_list_id_check",
+		"PRIMARY KEY (list_id, symbol)",
 	}
 	for _, want := range required {
 		if !strings.Contains(all, want) {

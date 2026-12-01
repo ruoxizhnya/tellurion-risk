@@ -21,7 +21,7 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
 | `risk.risk_events` | 裁决事件留痕（run 后异步批量回传；去重键 `run_id + order_id + event_seq`，`raw` 保留原文）；监控的**唯一读源**（敞口 / 告警 / evaluate） | ✅ DDL + Memory/PG（2026-10-24，X3c；监控读取 2026-10-24） |
 | `risk.circuit_orders` | 熔断指令下发记录（幂等键 `breaker_id`；载荷身份 action + scope + reason） | ✅ DDL + Memory/PG（2026-10-24，X3d） |
 | `risk.audit_logs` | **规则与审批的操作审计**（谁改了哪条规则、谁批的） | 🔶 DDL 已落（**新表**，与现 `audit_logs` 无关、不复用——后者是 ADR-017 鉴权访问审计（`tellurion:pkg/auth` 写入），留 core） |
-| `risk.blacklist_entries` | 治理黑名单的**名单真相**（V-31.P2）：`symbol` / `reason` / `source` / `announce_time` / 生效窗口 / `status` | ✅ DDL + Memory/PG（2026-12-01，`RISK-V2-W2-BLACKLIST-REVIEW`） |
+| `risk.blacklist_entries` | 治理黑名单的**名单真相**（V-31.P2）：`list_id` + `symbol` / `reason` / `source` / `announce_time` / 生效窗口 / `status` | ✅ DDL + Memory/PG（2026-12-01，`RISK-V2-W2-BLACKLIST-REVIEW`；`list_id` 同日补落，`I-V31.P3` 名单版本内容寻址） |
 | `risk.blacklist_reviews` | 复核留痕（V-31.P6）：申诉与移除**共用一张 append-only 表**，移除必须引用已批准申诉 | ✅ DDL + Memory/PG（2026-12-01，同上） |
 
 **约束（2026-10-23 落地）**：
@@ -57,14 +57,19 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
   `status` 今天只写 `'applied'`（执行方 ACK 状态待升格 ADR）；`received_at` 与 `command_ts` 分开存。
 - `version_hash` 由 `rule_id + revision + scope + type + 规范化 params` 派生（域 `tellurion.risk_rule_version_hash.v1`），
   不含 `description` / `status` / 时间（见 `docs/adr/0002-规则版本-hash-与审批状态机的裁决.md`）。
-- `blacklist_entries`（2026-12-01，V-31.P2/P6）：`PRIMARY KEY (symbol)` —— 一条标的当前只留一条在册记录；
+- `blacklist_entries`（2026-12-01，V-31.P2/P6；`I-V31.P3` 起加 `list_id`）：
+  `PRIMARY KEY (list_id, symbol)` —— 同一标的可以同时属于多份名单、互不覆盖（`list_id` 缺失时是单表一份，
+  多名单会共用同一个内容 hash）。`list_id` `NOT NULL` 且 `CHECK (btrim(list_id) <> '')`、**无列默认值**：
+  新写入漏 `list_id` 被库拒（23502），不靠应用层自觉；迁移给旧行的 `'default'`（`rule.DefaultBlacklistListID`）
+  是**明确定义的历史归属**，不是新写入的兜底。
   `CHECK (btrim(symbol) <> '')` / `CHECK (btrim(reason) <> '')` / `CHECK (btrim(source) <> '')`
   与 `BlacklistEntry.Validate` 同口径（缺原因 / 来源 / 公告时间即拒入库）；
   `CHECK (expires_at > effective_from)` 保证生效窗口非空。**生效判定不在库层**：
   消费方按 `[effective_from, expires_at)` 左闭右开判 PIT——入库 ≠ 已生效。
   `status` 只有 `active` / `removed`；`removed` **只能**由复核流程产生，ingest 不得复活（服务层拒，`ErrBlacklistReviewConflict`）。
 - `blacklist_reviews`（2026-12-01，V-31.P6）：`seq BIGSERIAL PRIMARY KEY` 是全局单调的历史序号；
-  `symbol` 外键指向 `blacklist_entries`；`CHECK (kind IN ('appeal','removal'))`；
+  `symbol` **不引用** `blacklist_entries`：复合主键后 `symbol` 单独不再唯一，且留痕是审计记录，
+  不该被条目 removed / 重建约束（旧库该外键由迁移显式摘除）；`CHECK (kind IN ('appeal','removal'))`；
   `CHECK ((kind = 'removal') = (approval_seq IS NOT NULL))` —— **「无审批移除」在库层不可表达**；
   `CHECK (kind <> 'appeal' OR status IN ('pending','approved'))` —— 申诉只有待决/已批准两态（`applied` 只属移除）。
   本表**只追加**：审批是 `pending → approved` 的状态跃迁（`decided_by` / `decided_at` 回填），不删行、不改内容。
@@ -295,14 +300,15 @@ verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds
   ② `overnight_budget` 未校准不得启用：`approve` 调 `ValidateForActivation`（只拦即将激活的两态，已 active 的重放保持幂等），
   错误文本点名阈值集版本 / 当前白名单 / 该版本负责的阈值 / 补法，被拒时库内定义与 revision 均不变。
   两处都有反证用例：摘掉接线必红（`TestCreate_RejectsFutureAsOfOnWritePath`、`TestApprove_RejectsUncalibratedThresholdSet`）。
-- 仍未覆盖：名单版本内容寻址与 `list_id` 列见下一条。
-- **`list_id` 列挂起（属 `I-V31.P3/P5`，不在本轮）**：`risk.blacklist_entries` 今天没有 `list_id` /
-  `list_version_hash` 列，`ListVersion` / `VerifyListVersion` 把**整张表**当作一份名单派生 hash。
-  `list_id` 与内容自校验的关系是**半耦合**：hash 帧里不含 `list_id`（`contracts/risk.BlacklistList.Hash()`
-  只编码条目），所以加列不会让历史 hash 失效；但加列后必须**同批**改 `ListVersion` / `VerifyListVersion`
-  的取数口径（按 `list_id` 过滤），否则多份名单会派生出同一个 hash ——「格式对、内容对不上」的静默漂移。
-  挂起理由：多名单分组与盘前扫描（`I-V31.P3`）是同一个设计面，单独加列只会造出无人使用的半成品。
-  **重开条件**：盘前扫描/名单版本内容寻址立单时，同批加列 + 改两处取数口径 + 同步 §1 与 `internal/rule/blacklist_review.go` 注释。
+- **`list_id` 列（`I-V31.P3` 名单版本内容寻址）已落（2026-12-01 实测）**：`risk.blacklist_entries` 加了
+  `list_id`（旧行归 `'default'`，列非空、无默认值）与复合主键 `(list_id, symbol)`；
+  `ListVersion` / `VerifyListVersion` 按 `list_id` 过滤后再派生内容 hash。
+  半耦合关系仍在、但已被正向利用：hash 帧里不含 `list_id`（`contracts/risk.BlacklistList.Hash()` 只编码条目），
+  所以加列没有让历史 hash 失效；同时取数口径已按名单过滤，多份名单不再共用同一个 hash。
+  判据：内存腿 `TestListVersion_TwoListsDiffer` / `TestListVersion_EntryOrderDoesNotMatter` /
+  `TestListVersion_RequiresListID`；真库腿 `TestBlacklistListIDUpgradeOnRealPG`。
+  仍未覆盖（归 `I-V31.P3/P5`）：盘前扫描作业本身、多名单复核 URL（复核面今天钉在 `default` 名单，
+  `rule.DefaultBlacklistListID`，见 `internal/rule/blacklist_review.go` 注释）。
 
 ## 8. 「限额真相」双 owner 登记（2026-11-07 登记 · **2026-11-11 已收口**）
 

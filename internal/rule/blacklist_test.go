@@ -299,9 +299,9 @@ func TestBlacklistListHash_DelegatesToContracts(t *testing.T) {
 func TestListVersion_ContentSelfCheck(t *testing.T) {
 	ctx := context.Background()
 	svc := newBlacklistSvc(t)
-	seedActiveEntry(t, svc)
+	seedActiveEntryInList(t, svc, "gov-2026w49")
 
-	entries, err := svc.store.ListBlacklistEntries(ctx)
+	entries, err := svc.store.ListBlacklistEntries(ctx, "gov-2026w49")
 	if err != nil {
 		t.Fatalf("ListBlacklistEntries: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestListVersion_ContentSelfCheck(t *testing.T) {
 	// 内容一变，旧 hash 立刻对不上（内容寻址，不原地改）。
 	second := blacklistEntryFixture(blacklistReviewNow())
 	second.Symbol = "000001.SZ"
-	if _, err := svc.UpsertEntry(ctx, second); err != nil {
+	if _, err := svc.UpsertEntry(ctx, "gov-2026w49", second); err != nil {
 		t.Fatalf("UpsertEntry(second): %v", err)
 	}
 	if err := svc.VerifyListVersion(ctx, "gov-2026w49", derived); !errors.Is(err, ErrBlacklistHashMismatch) {
@@ -350,7 +350,7 @@ func TestListVersion_EmptyListIsAddressable(t *testing.T) {
 	if len(empty) != 64 {
 		t.Fatalf("空名单 hash 长度 = %d，want 64", len(empty))
 	}
-	seedActiveEntry(t, svc)
+	seedActiveEntryInList(t, svc, "gov")
 	nonEmpty, err := svc.ListVersion(ctx, "gov")
 	if err != nil {
 		t.Fatalf("ListVersion: %v", err)
@@ -406,5 +406,113 @@ func TestCreate_RejectsFutureAsOfOnWritePath(t *testing.T) {
 	}
 	if audits, err := svc.Audit(ctx, "gov-ok"); err != nil || len(audits) != 1 {
 		t.Fatalf("被拒的 Update 不该留审计: len=%d err=%v", len(audits), err)
+	}
+}
+
+// seedListEntry 往指定名单写一条指定 symbol 的条目（多名单判据用）。
+func seedListEntry(t *testing.T, svc *BlacklistService, ctx context.Context, listID, symbol, reason string) {
+	t.Helper()
+	entry := blacklistEntryFixture(blacklistReviewNow())
+	entry.Symbol = symbol
+	entry.Reason = reason
+	if _, err := svc.UpsertEntry(ctx, listID, entry); err != nil {
+		t.Fatalf("UpsertEntry(%s/%s): %v", listID, symbol, err)
+	}
+}
+
+// TestListVersion_TwoListsDiffer 两份名单的 hash 必须不同 —— 这正是缺 list_id 时的真缺陷：
+// 整表当一份内容，A={600000} 与 B={000001} 会派生出同一个 hash，格式对、内容错，
+// consumer 验得过却拿到错的名单。
+func TestListVersion_TwoListsDiffer(t *testing.T) {
+	ctx := context.Background()
+	svc := newBlacklistSvc(t)
+	seedListEntry(t, svc, ctx, "gov-a", "600000.SH", "A 名单：立案调查")
+	seedListEntry(t, svc, ctx, "gov-b", "000001.SZ", "B 名单：退市整理")
+
+	hashA, err := svc.ListVersion(ctx, "gov-a")
+	if err != nil {
+		t.Fatalf("ListVersion(gov-a): %v", err)
+	}
+	hashB, err := svc.ListVersion(ctx, "gov-b")
+	if err != nil {
+		t.Fatalf("ListVersion(gov-b): %v", err)
+	}
+	if hashA == hashB {
+		t.Fatalf("两份不同名单派生出同一个 hash: %s", hashA)
+	}
+
+	// 同一 symbol 可以同时属于两份名单（(list_id, symbol) 主键），互不覆盖。
+	seedListEntry(t, svc, ctx, "gov-b", "600000.SH", "B 名单：同名标的另一来源")
+
+	hashAAfter, err := svc.ListVersion(ctx, "gov-a")
+	if err != nil {
+		t.Fatalf("ListVersion(gov-a, after): %v", err)
+	}
+	if hashAAfter != hashA {
+		t.Fatalf("给 gov-b 加条目污染了 gov-a 的 hash: %s -> %s", hashA, hashAAfter)
+	}
+	hashBAfter, err := svc.ListVersion(ctx, "gov-b")
+	if err != nil {
+		t.Fatalf("ListVersion(gov-b, after): %v", err)
+	}
+	if hashBAfter == hashB {
+		t.Fatalf("gov-b 内容变了 hash 没变: %s", hashB)
+	}
+	if hashBAfter == hashAAfter {
+		t.Fatalf("跨名单条目互相干扰：两份名单又同 hash 了: %s", hashBAfter)
+	}
+
+	// 拿 A 的 hash 去验 B 必须失败（错名单不许通过校验）。
+	if err := svc.VerifyListVersion(ctx, "gov-b", hashA); !errors.Is(err, ErrBlacklistHashMismatch) {
+		t.Fatalf("用 gov-a 的 hash 验 gov-b: want ErrBlacklistHashMismatch, got %v", err)
+	}
+	if err := svc.VerifyListVersion(ctx, "gov-b", hashBAfter); err != nil {
+		t.Fatalf("VerifyListVersion(gov-b, 自身 hash): %v", err)
+	}
+}
+
+// TestListVersion_EntryOrderDoesNotMatter 同一名单、条目书写顺序不同 ⇒ 同一 hash
+// （内容寻址对顺序不敏感；顺序变了就换 hash 会让「同一份名单」无法对拍）。
+func TestListVersion_EntryOrderDoesNotMatter(t *testing.T) {
+	ctx := context.Background()
+	svc := newBlacklistSvc(t)
+	// 两份名单承载同一组条目，只是插入顺序相反。
+	seedListEntry(t, svc, ctx, "order-asc", "600000.SH", "立案调查")
+	seedListEntry(t, svc, ctx, "order-asc", "000001.SZ", "退市整理")
+	seedListEntry(t, svc, ctx, "order-desc", "000001.SZ", "退市整理")
+	seedListEntry(t, svc, ctx, "order-desc", "600000.SH", "立案调查")
+
+	asc, err := svc.ListVersion(ctx, "order-asc")
+	if err != nil {
+		t.Fatalf("ListVersion(order-asc): %v", err)
+	}
+	desc, err := svc.ListVersion(ctx, "order-desc")
+	if err != nil {
+		t.Fatalf("ListVersion(order-desc): %v", err)
+	}
+	if asc != desc {
+		t.Fatalf("同一组条目换书写顺序后 hash 变了: asc=%s desc=%s", asc, desc)
+	}
+}
+
+// TestListVersion_RequiresListID 名单标识缺失必须拒：不设「空串 → default」的隐式兜底，
+// 否则「这条属于哪份名单」又变回下游猜测（迁移给旧行的 default 只是历史归属）。
+func TestListVersion_RequiresListID(t *testing.T) {
+	ctx := context.Background()
+	svc := newBlacklistSvc(t)
+	for _, listID := range []string{"", "   ", "\t"} {
+		if _, err := svc.ListVersion(ctx, listID); !errors.Is(err, ErrInvalidParams) {
+			t.Fatalf("ListVersion(%q): want ErrInvalidParams, got %v", listID, err)
+		}
+		if err := svc.VerifyListVersion(ctx, listID, strings.Repeat("0", 64)); !errors.Is(err, ErrInvalidParams) {
+			t.Fatalf("VerifyListVersion(%q): want ErrInvalidParams, got %v", listID, err)
+		}
+		entry := blacklistEntryFixture(blacklistReviewNow())
+		if _, err := svc.UpsertEntry(ctx, listID, entry); !errors.Is(err, ErrInvalidParams) {
+			t.Fatalf("UpsertEntry(%q): want ErrInvalidParams, got %v", listID, err)
+		}
+	}
+	if entries, err := svc.store.ListBlacklistEntries(ctx, DefaultBlacklistListID); err != nil || len(entries) != 0 {
+		t.Fatalf("被拒的写入不该落行: len=%d err=%v", len(entries), err)
 	}
 }
