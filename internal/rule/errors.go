@@ -41,4 +41,6 @@ var (
 	// ErrBlacklistReviewConflict 复核状态机不允许的跃迁：无审批移除 / 自批 /
 	// 重复申诉 / 同一审批二次消费 / ingest 复活已移除条目。
 	ErrBlacklistReviewConflict = errors.New("blacklist review conflict")
+	// ErrBlacklistHashMismatch 名单内容与声称的 list_version_hash 不符（内容寻址被破坏）。
+	ErrBlacklistHashMismatch = errors.New("blacklist list version hash mismatch")
 )

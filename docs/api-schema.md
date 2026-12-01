@@ -1,7 +1,7 @@
 ---
 status: active
 last-verified: 2026-12-01
-verified-by: 2026-12-01 V-31 复核面落地（`RISK-V2-W2-BLACKLIST-REVIEW`）：新增 4 条黑名单复核端点 + 3 个错误码（`blacklist_entry_not_found` / `blacklist_review_not_found` / `blacklist_review_conflict`）；此前 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-11-09）与 `SVC-RISK-G2/G3/G4`（2026-11-10）收口后校准：探针腿已真跑、core 消费走 `contracts/risk` + `risk.PolicyFromSnapshot`（不经 `ParseBundle`）、`risk_manager.*` 已删；此前 G1 施工（`/healthz` `/readyz`、限流、错误码闭合表）+ G4 施工（`configured` 判别位、失败语义五类）
+verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§1.1 增 `parameter_bounds` 第三族：三阈值缺键/null = 未登记、显式 0 拒收，键集与域委托 contracts 唯一裁定；名单内容 hash 改委托 contracts `BlacklistList.Hash()`）；此前 2026-12-01 V-31 复核面落地（`RISK-V2-W2-BLACKLIST-REVIEW`）：新增 4 条黑名单复核端点 + 3 个错误码（`blacklist_entry_not_found` / `blacklist_review_not_found` / `blacklist_review_conflict`）；此前 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-11-09）与 `SVC-RISK-G2/G3/G4`（2026-11-10）收口后校准：探针腿已真跑、core 消费走 `contracts/risk` + `risk.PolicyFromSnapshot`（不经 `ParseBundle`）、`risk_manager.*` 已删；此前 G1 施工（`/healthz` `/readyz`、限流、错误码闭合表）+ G4 施工（`configured` 判别位、失败语义五类）
 ---
 
 # API Schema — tellurion-risk
@@ -141,7 +141,7 @@ verified-by: 2026-12-01 V-31 复核面落地（`RISK-V2-W2-BLACKLIST-REVIEW`）�
   ——历史快照按当年词典写入，重校会让钉住的历史 `risk_rules_hash` 不可读（`db-schema.md` §7.2）。
 - **单位**：权重一律**小数**（`0.10` = 10%）；`pct` / 百分数形态被拒。这是本项目算错过钱的那一列。
 
-**v2 两族可选规则**（ADR-046 D1/D2/D4；与 `db-schema.md` §7.5 同名同序，除 `conservative_default` 外全部必填）：
+**v2 可选规则族（`governance_blacklist` / `overnight_budget`）**（ADR-046 D1/D2/D4；与 `db-schema.md` §7.5 同名同序，除 `conservative_default` 外全部必填）：
 
 | `type` | 字段 | 类型 | 单位 / 口径 | 取值域 | 必填 |
 |---|---|---|---|---|---|
@@ -158,7 +158,32 @@ verified-by: 2026-12-01 V-31 复核面落地（`RISK-V2-W2-BLACKLIST-REVIEW`）�
 - 未知键 / 缺内容寻址字段 / 格式不符 / `as_of` 为未来 → `400 invalid_params`（`ParseGovernanceListParams`）。
 - `overnight_budget` 的阈值集未校准时**拒绝启用**（`ValidateForActivation` → `400 invalid_params`）：
   今天的校准白名单为空，属预期行为；见 `reports/v2/E-V32-1/thresholds.md`。
-- **未覆盖**：两族尚未能落 `risk.rule_*` 表（DDL `CHECK` 仍只列旧四类，改 DDL 属 W2）。
+- `list_version_hash` 的**内容编码只有一份**（`contracts v0.13.0` 的 `risk.BlacklistList.Hash()`）：
+  本仓写入/校验走 `BlacklistService.ListVersion` / `VerifyListVersion`，不再只做 64 位小写格式检查 —
+  格式对、内容对不上（`ErrBlacklistHashMismatch`）同样是坏数据。
+- **未覆盖**：三族尚未能落 `risk.rule_*` 表（DDL `CHECK` 仍只列旧四类，改 DDL 属 W2）。
+
+**v2 第三族 `parameter_bounds`（硬边界 + 熔断阈值，`contracts v0.13.0` 起可解析）**：
+
+| `type` | 字段 | 类型 | 单位 / 口径 | 取值域 | 必填 |
+|---|---|---|---|---|---|
+| `parameter_bounds` | `max_position_weight` | float | 单票权重上限（组合净值小数占比） | `(0, 1]` | ✅ |
+| | `max_leverage` | float | 组合杠杆上限（1 = 不允许杠杆） | `>= 1` | ✅ |
+| | `stop_loss_min` / `stop_loss_max` | float | 止损比例允许区间 | `[0, 1)`，且 `min <= max` | ✅ |
+| | `industry_exposure_cap` | float | 单行业暴露上限 | `(0, 1]` | ✅ |
+| | `style_exposure_cap` | float | 单风格暴露上限 | `(0, 1]` | ✅ |
+| | `daily_turnover_cap` | float | 日换手上限（相对组合净值） | `> 0` | ✅ |
+| | `bounds_version` | string | 边界版本号（改边界必须换版本，不得原地改） | 非空白 | ✅ |
+| | `max_drawdown_limit` | float | 最大回撤熔断阈值 | `(0, 1]` | ❌ |
+| | `daily_loss_limit` | float | 单日亏损熔断阈值 | `(0, 1]` | ❌ |
+| | `consecutive_loss_limit` | int | 连续亏损笔数阈值 | `>= 1` | ❌ |
+
+- 本族**不进** `paramsByType`：键集 / 必填 / 取值域由 `contracts/risk.ParseParameterBounds`
+  唯一裁定（strict 解码，未知键 fail-closed），本仓不抄第二份——两份域差一点就会变成
+  「risk 认为合法、core 认为越界」。
+- 三个熔断阈值是**可选**字段（I-V36.P2 / ADR-046 D5）：缺键 / `null` ⇒ **未登记**
+  （nil，`MissingCircuitThresholds()` 可判定）；契约与消费路径都**不补默认值**，
+  显式 `0` 一律拒收（比例阈值写 0 = 一有亏损就熔断，与「停用」语义相反）。
 
 ### 审计读（viewer）—— ✅ 已实现（2026-10-25）
 

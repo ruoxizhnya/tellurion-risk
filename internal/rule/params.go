@@ -156,6 +156,16 @@ func paramSpecs(t RuleType) ([]ParamSpec, bool) {
 // 未知键 / 缺必填 / 类型不符 / NaN / Inf / 越出取值域 / 跨字段矛盾一律 ErrInvalidParams
 // → wire 400 invalid_params。
 func validateParams(t RuleType, canonical []byte) error {
+	// parameter_bounds 的键集 / 必填 / 取值域由 contracts 唯一裁定（v0.13.0）：
+	// 本仓词典不另抄一份 —— 两份域只要差一点，就会出现「risk 认为合法、core 拒绝」
+	// 或反之的静默分歧。这里直接委托 strict 解码 + Validate（缺键/null = 未登记，
+	// 显式 0 拒收）。
+	if t == RuleTypeParameterBounds {
+		if _, err := ParseParameterBounds(json.RawMessage(canonical)); err != nil {
+			return err
+		}
+		return nil
+	}
 	specs, ok := paramSpecs(t)
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrInvalidRuleType, t)
@@ -248,6 +258,11 @@ func validateStringParam(spec ParamSpec, raw json.RawMessage) error {
 // 不变量 8）。词典的演进纪律因此是「只增不删、不改单位口径」：加键不影响历史，
 // 删键 / 改名 / 改单位 = 换域标签（docs/db-schema.md §7）。
 func rejectUnknownParamKeys(t RuleType, rawParams json.RawMessage) error {
+	// parameter_bounds 的键集同样归 contracts：只做 strict 解码拒未知键，
+	// **不**重校取值域（历史快照按当年边界写入，重校会让历史 hash 不可读）。
+	if t == RuleTypeParameterBounds {
+		return rejectUnknownBoundsKeys(rawParams)
+	}
 	specs, ok := paramSpecs(t)
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrInvalidRuleType, t)

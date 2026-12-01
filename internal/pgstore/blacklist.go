@@ -39,16 +39,23 @@ func (t *blacklistTx) Tx(_ context.Context, fn func(rule.BlacklistStore) error) 
 
 const blacklistEntryCols = `symbol, reason, source, announce_time, effective_from, expires_at, severity, reviewer, status`
 
+func scanBlacklistEntry(row rowScanner) (rule.BlacklistEntry, error) {
+	var entry rule.BlacklistEntry
+	if err := row.Scan(
+		&entry.Symbol, &entry.Reason, &entry.Source, &entry.AnnounceTime,
+		&entry.EffectiveFrom, &entry.ExpiresAt, &entry.Severity, &entry.Reviewer, &entry.Status); err != nil {
+		return rule.BlacklistEntry{}, err
+	}
+	return entry, nil
+}
+
 // getBlacklistEntry 读条目；事务内加行锁，避免并发复核读到半改状态。
 func getBlacklistEntry(ctx context.Context, q querier, symbol string, forUpdate bool) (rule.BlacklistEntry, error) {
 	query := `SELECT ` + blacklistEntryCols + ` FROM risk.blacklist_entries WHERE symbol = $1`
 	if forUpdate {
 		query += ` FOR UPDATE`
 	}
-	var entry rule.BlacklistEntry
-	err := q.QueryRowContext(ctx, query, symbol).Scan(
-		&entry.Symbol, &entry.Reason, &entry.Source, &entry.AnnounceTime,
-		&entry.EffectiveFrom, &entry.ExpiresAt, &entry.Severity, &entry.Reviewer, &entry.Status)
+	entry, err := scanBlacklistEntry(q.QueryRowContext(ctx, query, symbol))
 	if errors.Is(err, sql.ErrNoRows) {
 		return rule.BlacklistEntry{}, fmt.Errorf("%w: %s", rule.ErrBlacklistEntryNotFound, symbol)
 	}
@@ -56,6 +63,25 @@ func getBlacklistEntry(ctx context.Context, q querier, symbol string, forUpdate 
 		return rule.BlacklistEntry{}, err
 	}
 	return entry, nil
+}
+
+// listBlacklistEntries 返回全部条目（按 symbol 升序）：名单内容寻址的读面。
+func listBlacklistEntries(ctx context.Context, q querier) ([]rule.BlacklistEntry, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT `+blacklistEntryCols+` FROM risk.blacklist_entries ORDER BY symbol`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]rule.BlacklistEntry, 0, 8)
+	for rows.Next() {
+		entry, err := scanBlacklistEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, entry)
+	}
+	return out, rows.Err()
 }
 
 func putBlacklistEntry(ctx context.Context, q querier, entry rule.BlacklistEntry, updatedAt time.Time) error {
@@ -194,6 +220,11 @@ func (s *BlacklistStore) ListBlacklistReviews(ctx context.Context, symbol string
 	return listBlacklistReviews(ctx, s.db, symbol)
 }
 
+// ListBlacklistEntries 返回全部名单条目（按 symbol 升序）。
+func (s *BlacklistStore) ListBlacklistEntries(ctx context.Context) ([]rule.BlacklistEntry, error) {
+	return listBlacklistEntries(ctx, s.db)
+}
+
 // 事务视图：读加行锁（并发复核不会双写），写复用同一组语句。
 func (t *blacklistTx) GetBlacklistEntry(ctx context.Context, symbol string) (rule.BlacklistEntry, error) {
 	return getBlacklistEntry(ctx, t.q, symbol, true)
@@ -217,4 +248,8 @@ func (t *blacklistTx) PutBlacklistReview(ctx context.Context, rec rule.Blacklist
 
 func (t *blacklistTx) ListBlacklistReviews(ctx context.Context, symbol string) ([]rule.BlacklistReview, error) {
 	return listBlacklistReviews(ctx, t.q, symbol)
+}
+
+func (t *blacklistTx) ListBlacklistEntries(ctx context.Context) ([]rule.BlacklistEntry, error) {
+	return listBlacklistEntries(ctx, t.q)
 }

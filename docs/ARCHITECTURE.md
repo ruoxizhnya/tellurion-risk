@@ -42,13 +42,17 @@ cmd/
                      默认监听 127.0.0.1:8089（ADR-036 G0；从 8086 移开，避开 ai-service）
 internal/
   rule/              领域核心：RuleType/Scope/Status 冻结枚举、Revision 校验与参数规范化、
-                     参数字典（params.go：旧四类 14 个标量 + v2 两族可选规则
-                     `governance_blacklist` / `overnight_budget`，写侧严格 / 读侧只拒未知键，见 db-schema §7）、
+                     参数字典（params.go：旧四类 14 个标量 + v2 可选族
+                     `governance_blacklist` / `overnight_budget`，写侧严格 / 读侧只拒未知键，见 db-schema §7；
+                     `parameter_bounds` 的键集与取值域不抄进本词典，委托 contracts 唯一裁定）、
                      VersionHash、快照内容寻址（Snapshot / SnapshotHash / ParseBundle）、
-                     名单模型（blacklist.go：BlacklistEntry 入库校验 + PIT 生效判定）与
+                     名单模型（blacklist.go：形状与内容 hash 委托 contracts/risk —— BlacklistEntry 别名 +
+                     `BlacklistListHash`/`VerifyBlacklistListHash`；PIT 生效判定 + 条目入库校验留在本仓）与
                      V-31 复核面（blacklist_review.go：条目入库 / 申诉 / 审批 / 移除 / 历史 +
-                     BlacklistStore 端口与 Memory 实现）、
+                     BlacklistStore 端口与 Memory 实现，含 `ListVersion` / `VerifyListVersion` 内容自校验）、
                      隔夜阈值族（overnight.go：校准白名单 + 「未校准拒绝启用」闸门）、
+                     硬边界与熔断阈值族（bounds.go：委托 contracts `ParseParameterBounds`；三阈值缺键/null
+                     = 未登记、显式 0 拒收，`CircuitThresholds` 让「没登记」可判定，不补默认值）、
                       Store 端口（含 Tx 事务语义）+ Memory 实现、Migrations()（**15 条**幂等 DDL：1 schema + 9 表 + 4 索引 + 1 ALTER，实测 `internal/rule/ddl.go`）、
                       Service（Create / Update / Approve / List / Audit / Resolve / GetSnapshot）
   pgstore/           PG 实现：rule.Store / event.Store / event.Reader / breaker.Store /

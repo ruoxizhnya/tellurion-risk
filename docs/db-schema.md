@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-11
-verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`SVC-CORE-RISK-RETIRE` 2026-11-09 + `SVC-RISK-G3` 2026-11-10）：core `risk_manager.*` / `alert.*` 阈值已删、`resolve_enabled` 出厂 `true`、消费走 `contracts/risk` + `risk.PolicyFromSnapshot`；此前 SVC-RISK-G2（迁移重放腿 + 跨 schema 写护栏 + `risk.limits` 未启用定死）
+last-verified: 2026-12-01
+verified-by: 2026-12-01 `contracts v0.13.0` 对齐（§7.5 增 `parameter_bounds` 第三族与熔断阈值「未登记 ≠ 0」口径；名单内容 hash 委托 contracts 唯一编码）；此前 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`SVC-CORE-RISK-RETIRE` 2026-11-09 + `SVC-RISK-G3` 2026-11-10）：core `risk_manager.*` / `alert.*` 阈值已删、`resolve_enabled` 出厂 `true`、消费走 `contracts/risk` + `risk.PolicyFromSnapshot`；此前 SVC-RISK-G2（迁移重放腿 + 跨 schema 写护栏 + `risk.limits` 未启用定死）
 ---
 
 # DB Schema — tellurion-risk
@@ -224,11 +224,12 @@ verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`S
 第 2 条已满足，第 1 条未满足 ⇒ `risk.limits` 继续不启用。至此 §7 的规则快照既是限额的**目标**真相，
 也是**当前运行时**真相；双 owner 登记已收口，见 §8。
 
-### 7.5 v2 两族可选规则（`governance_blacklist` / `overnight_budget`）
+### 7.5 v2 可选规则族（`governance_blacklist` / `overnight_budget` / `parameter_bounds`）
 
-> 来源：ADR-046 D1/D2/D4（Accepted 2026-12-01）+ v2 设计 §V-31 / §V-32；契约形状随
-> `contracts v0.11.0` 发版，risk 侧解析与校验在 `internal/rule/{blacklist,overnight}.go`。
-> 两族是**可选**规则：至多一条/类/scope，缺失不破坏旧四类的「各恰好一条」（`ValidateScope` 行为不变）。
+> 来源：ADR-046 D1/D2/D4/D5（Accepted 2026-12-01）+ v2 设计 §V-31 / §V-32 / §V-33 / §V-36；
+> 契约形状随 `contracts v0.11.0` / `v0.13.0` 发版，risk 侧解析与校验在
+> `internal/rule/{blacklist,overnight,bounds}.go`。
+> 三族是**可选**规则：至多一条/类/scope，缺失不破坏旧四类的「各恰好一条」（`ValidateScope` 行为不变）。
 
 | `type` | 字段 | 类型 | 单位 / 口径 | 取值域 | 必填 |
 |---|---|---|---|---|---|
@@ -240,8 +241,18 @@ verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`S
 | | `exposure_cap_multiplier` | float | 触发后仓位上限乘数（0.5 = 腰斩） | `(0, 1]` | ✅ |
 | | `leverage_cap` | float | 触发后总杠杆上限（倍数；上界归 `parameter_bounds`） | `> 0` | ✅ |
 | | `conservative_default` | string | 缺数据降级姿态（缺省 `halt`） | 枚举 `{degrade, halt}` | ❌ |
+| `parameter_bounds` | `max_position_weight` | float | 单票权重上限（组合净值小数占比） | `(0, 1]` | ✅ |
+| | `max_leverage` | float | 组合杠杆上限（1 = 不允许杠杆） | `>= 1` | ✅ |
+| | `stop_loss_min` / `stop_loss_max` | float | 止损比例允许区间 | `[0, 1)`，且 `min <= max` | ✅ |
+| | `industry_exposure_cap` | float | 单行业暴露上限 | `(0, 1]` | ✅ |
+| | `style_exposure_cap` | float | 单风格暴露上限 | `(0, 1]` | ✅ |
+| | `daily_turnover_cap` | float | 日换手上限（相对组合净值） | `> 0` | ✅ |
+| | `bounds_version` | string | 边界版本号（改边界必须换版本） | 非空白 | ✅ |
+| | `max_drawdown_limit` | float | 最大回撤熔断阈值 | `(0, 1]` | ❌ |
+| | `daily_loss_limit` | float | 单日亏损熔断阈值 | `(0, 1]` | ❌ |
+| | `consecutive_loss_limit` | int | 连续亏损笔数阈值 | `>= 1` | ❌ |
 
-**三条判定（不在词典里、在家族解析函数里）**：
+**四条判定（不在词典里、在家族解析函数里）**：
 
 1. `as_of` 不得为未来：名单未生效不得提前使用（`ParseGovernanceListParams(raw, now)`，时钟显式传入）。
 2. `source_policy` 只有 `fail_closed` 一个合法值：名单缺失 / 哈希不符 / 解析失败一律拒绝，
@@ -251,9 +262,13 @@ verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`S
    否则 `ValidateForActivation` 返回 `ErrInvalidParams`；`conservative_default` 缺省解析为
    `halt`（最保守），结构性上无法表达「缺数据即放行」。判据与现状见
    `reports/v2/E-V32-1/thresholds.md`。
+4. 熔断阈值**未登记 ≠ 0**：`parameter_bounds` 的键集 / 取值域不进本仓 `paramsByType`，
+   由 `contracts/risk.ParseParameterBounds` 唯一裁定（`internal/rule/bounds.go` 委托调用）。
+   缺键 / `null` ⇒ 未登记（nil，`MissingCircuitThresholds()` 可判定），消费路径**不补默认值**；
+   显式 `0` 拒收（比例阈值写 0 = 一有亏损就熔断，与「停用」相反）。
 
 **未覆盖（如实登记）**：`risk.rule_defs.type` / `risk.rule_revisions.type` 的 DDL `CHECK` 仍只列旧四类，
-即两族规则**尚未能落 PG**（内存 Store 与快照读路径可用）。改 DDL 属 W2 落库范围，不在 R-01 边界内
+即三族规则**尚未能落 PG**（内存 Store 与快照读路径可用）。改 DDL 属 W2 落库范围，不在 R-01 边界内
 （任务单明列 `ddl.go` 禁改）；重开条件见 `reports/v2/E-V31-1/list-model.md` 与
 `reports/v2/E-V32-1/thresholds.md`。**名单条目入库表已于 2026-12-01 落地**（`risk.blacklist_entries` +
 `risk.blacklist_reviews`，见 §1；`RISK-V2-W2-BLACKLIST-REVIEW`）；阈值族入库表与上面两处 `type` CHECK

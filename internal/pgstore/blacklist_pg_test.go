@@ -146,6 +146,27 @@ func TestBlacklistReviewOnRealPG(t *testing.T) {
 	if got, err := store.GetBlacklistEntry(ctx, direct); err != nil || got.Symbol != direct {
 		t.Fatalf("GetBlacklistEntry: %+v err=%v", got, err)
 	}
+	// 名单内容寻址的读面：全量条目必须能从库里读回（ListVersion / VerifyListVersion 的底）。
+	all, err := store.ListBlacklistEntries(ctx)
+	if err != nil {
+		t.Fatalf("ListBlacklistEntries: %v", err)
+	}
+	found := false
+	for _, entry := range all {
+		if entry.Symbol == direct {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("ListBlacklistEntries 未返回刚写入的条目（共 %d 条）", len(all))
+	}
+	version, err := svc.ListVersion(ctx, "gov-pg")
+	if err != nil || len(version) != 64 {
+		t.Fatalf("ListVersion(PG) = %q err=%v（必须由库内内容派生 64 位 hash）", version, err)
+	}
+	if err := svc.VerifyListVersion(ctx, "gov-pg", version); err != nil {
+		t.Fatalf("VerifyListVersion(PG): %v", err)
+	}
 	directSeq, err := store.AppendBlacklistReview(ctx, rule.BlacklistReview{
 		Symbol: direct, Kind: rule.ReviewKindAppeal, Status: rule.ReviewStatusPending,
 		Reason: "误杀", Actor: "alice", At: now,

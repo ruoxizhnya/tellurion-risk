@@ -1,6 +1,7 @@
 package rule
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -37,10 +38,10 @@ func TestBlacklistEntry(t *testing.T) {
 	}
 
 	t.Run("valid entry is accepted and active in window", func(t *testing.T) {
-		if err := valid.Validate(); err != nil {
+		if err := ValidateBlacklistEntry(valid); err != nil {
 			t.Fatalf("Validate: %v", err)
 		}
-		if !valid.ActiveAt(now) {
+		if !BlacklistEntryActiveAt(valid, now) {
 			t.Fatal("entry must be active inside [effective_from, expires_at)")
 		}
 	})
@@ -48,7 +49,7 @@ func TestBlacklistEntry(t *testing.T) {
 	t.Run("missing reason is rejected", func(t *testing.T) {
 		e := valid
 		e.Reason = "  "
-		if err := e.Validate(); !errors.Is(err, ErrInvalidParams) {
+		if err := ValidateBlacklistEntry(e); !errors.Is(err, ErrInvalidParams) {
 			t.Fatalf("want ErrInvalidParams, got %v", err)
 		}
 	})
@@ -67,7 +68,7 @@ func TestBlacklistEntry(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				e := valid
 				tc.mutate(&e)
-				if err := e.Validate(); !errors.Is(err, ErrInvalidParams) {
+				if err := ValidateBlacklistEntry(e); !errors.Is(err, ErrInvalidParams) {
 					t.Fatalf("want ErrInvalidParams, got %v", err)
 				}
 			})
@@ -83,30 +84,30 @@ func TestBlacklistEntry(t *testing.T) {
 		} {
 			e := valid
 			mutate(&e)
-			if err := e.Validate(); !errors.Is(err, ErrInvalidParams) {
+			if err := ValidateBlacklistEntry(e); !errors.Is(err, ErrInvalidParams) {
 				t.Fatalf("want ErrInvalidParams, got %v", err)
 			}
 		}
 	})
 
 	t.Run("not effective before effective_from", func(t *testing.T) {
-		if valid.ActiveAt(valid.EffectiveFrom.Add(-time.Nanosecond)) {
+		if BlacklistEntryActiveAt(valid, valid.EffectiveFrom.Add(-time.Nanosecond)) {
 			t.Fatal("entry must not be active before effective_from（名单未生效不得提前使用）")
 		}
 	})
 
 	t.Run("expired or removed entry is not active", func(t *testing.T) {
-		if valid.ActiveAt(valid.ExpiresAt) {
+		if BlacklistEntryActiveAt(valid, valid.ExpiresAt) {
 			t.Fatal("entry must not be active at expires_at（过期条目不得继续拦截）")
 		}
 		removed := valid
 		removed.Status = BlacklistStatusRemoved
-		if removed.ActiveAt(now) {
+		if BlacklistEntryActiveAt(removed, now) {
 			t.Fatal("removed entry must not be active")
 		}
 		noWindow := valid
 		noWindow.EffectiveFrom, noWindow.ExpiresAt = time.Time{}, time.Time{}
-		if noWindow.ActiveAt(now) {
+		if BlacklistEntryActiveAt(noWindow, now) {
 			t.Fatal("entry without validity window must not be active")
 		}
 	})
@@ -241,4 +242,120 @@ func TestBlacklistEntry(t *testing.T) {
 			t.Fatalf("read side must reject unknown key, got %v", err)
 		}
 	})
+}
+
+// TestBlacklistListHash_DelegatesToContracts 名单内容 hash 只有 contracts 一份实现：
+// 同一份黄金向量在本仓派生的 hex 必须与 `contracts/risk.BlacklistList.Hash()`
+// （v0.13.0 实测取自 core 现实现）**逐字节**相同。
+func TestBlacklistListHash_DelegatesToContracts(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	list := BlacklistList{
+		ListID: "gl-golden",
+		Entries: []BlacklistEntry{
+			{
+				Symbol:        "600519.SH",
+				Reason:        "立案调查",
+				Source:        "announcement",
+				AnnounceTime:  time.Date(2026, 11, 20, 9, 30, 0, 0, cst),
+				EffectiveFrom: time.Date(2026, 11, 21, 0, 0, 0, 0, cst),
+				ExpiresAt:     time.Date(2027, 11, 21, 0, 0, 0, 0, cst),
+				Status:        BlacklistStatusActive,
+			},
+			{
+				Symbol:        "000001.SZ",
+				Reason:        "审计保留意见",
+				Source:        "announcement",
+				AnnounceTime:  time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC),
+				EffectiveFrom: time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC),
+				ExpiresAt:     time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC),
+				Severity:      "high",
+				Reviewer:      "risk-desk",
+				Status:        BlacklistStatusRemoved,
+			},
+		},
+	}
+	const want = "c25143abfda269889475e1ee0bf361190c860305ed96fc18c8eb6753513476a2"
+	got, err := BlacklistListHash(list)
+	if err != nil {
+		t.Fatalf("BlacklistListHash: %v", err)
+	}
+	if got != want {
+		t.Fatalf("hash = %s, want %s（与 contracts 黄金向量不同 = 编码漂移，已登记的 list_version_hash 会全部对不上）", got, want)
+	}
+	utc := list
+	utc.Entries = append([]BlacklistEntry(nil), list.Entries...)
+	for i := range utc.Entries {
+		utc.Entries[i].AnnounceTime = utc.Entries[i].AnnounceTime.UTC()
+		utc.Entries[i].EffectiveFrom = utc.Entries[i].EffectiveFrom.UTC()
+		utc.Entries[i].ExpiresAt = utc.Entries[i].ExpiresAt.UTC()
+	}
+	if gotUTC, err := BlacklistListHash(utc); err != nil || gotUTC != want {
+		t.Fatalf("折 UTC 后 hash = %s (%v)，want %s（同一时刻不同时区表示必须同 hash）", gotUTC, err, want)
+	}
+}
+
+// TestListVersion_ContentSelfCheck 写入侧自校验：版本 hash 由本仓名单内容派生，
+// 声称值与内容不符必须 fail-closed（不再只校验 64 位小写格式）。
+func TestListVersion_ContentSelfCheck(t *testing.T) {
+	ctx := context.Background()
+	svc := newBlacklistSvc(t)
+	seedActiveEntry(t, svc)
+
+	entries, err := svc.store.ListBlacklistEntries(ctx)
+	if err != nil {
+		t.Fatalf("ListBlacklistEntries: %v", err)
+	}
+	derived, err := BlacklistListHash(BlacklistList{ListID: "gov-2026w49", Entries: entries})
+	if err != nil {
+		t.Fatalf("BlacklistListHash: %v", err)
+	}
+
+	got, err := svc.ListVersion(ctx, "gov-2026w49")
+	if err != nil {
+		t.Fatalf("ListVersion: %v", err)
+	}
+	if got != derived {
+		t.Fatalf("ListVersion = %s, want %s（必须走 contracts 的同一份编码）", got, derived)
+	}
+	if err := svc.VerifyListVersion(ctx, "gov-2026w49", derived); err != nil {
+		t.Fatalf("VerifyListVersion(正确 hash): %v", err)
+	}
+	if err := svc.VerifyListVersion(ctx, "gov-2026w49", strings.Repeat("0", 64)); !errors.Is(err, ErrBlacklistHashMismatch) {
+		t.Fatalf("内容不符: want ErrBlacklistHashMismatch, got %v", err)
+	}
+
+	// 内容一变，旧 hash 立刻对不上（内容寻址，不原地改）。
+	second := blacklistEntryFixture(blacklistReviewNow())
+	second.Symbol = "000001.SZ"
+	if _, err := svc.UpsertEntry(ctx, second); err != nil {
+		t.Fatalf("UpsertEntry(second): %v", err)
+	}
+	if err := svc.VerifyListVersion(ctx, "gov-2026w49", derived); !errors.Is(err, ErrBlacklistHashMismatch) {
+		t.Fatalf("名单内容变化后旧 hash 必须失效, got %v", err)
+	}
+	if newer, err := svc.ListVersion(ctx, "gov-2026w49"); err != nil || newer == derived {
+		t.Fatalf("ListVersion 未随内容变化: %s (%v)", newer, err)
+	}
+}
+
+// TestListVersion_EmptyListIsAddressable 空名单是合法内容：得有稳定 64 位 hash，
+// 且与「有一条条目」的名单不同 —— 「算不出来」与「空名单」必须可区分。
+func TestListVersion_EmptyListIsAddressable(t *testing.T) {
+	ctx := context.Background()
+	svc := newBlacklistSvc(t)
+	empty, err := svc.ListVersion(ctx, "gov")
+	if err != nil {
+		t.Fatalf("ListVersion(空名单): %v", err)
+	}
+	if len(empty) != 64 {
+		t.Fatalf("空名单 hash 长度 = %d，want 64", len(empty))
+	}
+	seedActiveEntry(t, svc)
+	nonEmpty, err := svc.ListVersion(ctx, "gov")
+	if err != nil {
+		t.Fatalf("ListVersion: %v", err)
+	}
+	if nonEmpty == empty {
+		t.Fatal("空名单与非空名单同 hash")
+	}
 }

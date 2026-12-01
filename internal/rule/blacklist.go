@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	contractsrisk "github.com/ruoxizhnya/tellurion-contracts/risk"
 )
 
 // 本文件是 v2 治理黑名单（V-31 / ADR-046 D1/D4）在 risk 侧的名单模型与解析。
@@ -20,44 +22,32 @@ import (
 // 随快照一起被 hash 覆盖、可审计；扩出「告警后放行」之类的新值 = 改语义，须 ADR。
 const SourcePolicyFailClosed = "fail_closed"
 
-// 黑名单条目状态。`removed` 是复核/申诉后的显式移除（V-31.P6），
-// 移除本身要留理由与审批——那属 W2，本文件只保证「移除后不再拦截」。
+// 黑名单条目状态。`removed` 是复核/申诉后的显式移除（V-31.P6）。
+// 词表由 `contracts/risk` 唯一持有（ADR-040），本仓只做别名。
 const (
-	BlacklistStatusActive  = "active"
-	BlacklistStatusRemoved = "removed"
+	BlacklistStatusActive  = contractsrisk.BlacklistStatusActive
+	BlacklistStatusRemoved = contractsrisk.BlacklistStatusRemoved
 )
 
-var blacklistStatuses = map[string]struct{}{
-	BlacklistStatusActive:  {},
-	BlacklistStatusRemoved: {},
-}
-
-// BlacklistEntry 是治理黑名单的一条记录（形状按 V-31.P2：
-// `{symbol, reason, source, announce_time, effective_from, expires_at, severity, reviewer, status}`）。
+// BlacklistEntry / BlacklistList 的形状与**内容编码**的唯一真相在 `contracts/risk`
+// （ADR-040 / v0.13.0）：`list_version_hash` 的规范化（symbol 升序、时间折 UTC、
+// 固定字段序）只有 `BlacklistList.Hash()` 一份实现。
 //
-// 两条不变量（docs/design v2 §V-31）：
-//   - 名单未生效不得提前使用：`ActiveAt` 以 `effective_from` 为左闭；
-//   - 过期条目不得继续拦截：`ActiveAt` 以 `expires_at` 为右开。
-type BlacklistEntry struct {
-	Symbol        string    `json:"symbol"`
-	Reason        string    `json:"reason"`
-	Source        string    `json:"source"`
-	AnnounceTime  time.Time `json:"announce_time"`
-	EffectiveFrom time.Time `json:"effective_from"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	Severity      string    `json:"severity,omitempty"`
-	Reviewer      string    `json:"reviewer,omitempty"`
-	Status        string    `json:"status"`
-}
+// 本仓不再自持同形结构：两份定义各自都能编译、各自的用例都会绿，但只要字段序、
+// tag 或时区表示差一位，生产方与消费方派生出的 hash 就会静默对不上。
+type (
+	BlacklistEntry = contractsrisk.BlacklistEntry
+	BlacklistList  = contractsrisk.BlacklistList
+)
 
-// Validate 是入库校验：缺原因 / 缺有效期 / 缺公告时间 / 缺身份字段一律拒绝入库。
+// ValidateBlacklistEntry 是入库校验：缺原因 / 缺有效期 / 缺公告时间 / 缺身份字段一律拒绝入库。
 //
 // 公告时间是 PIT 的锚点（V-31.P5 按公告时间生效、不得用事后名单回测）：
 // 没有公告时间的条目无法判定「当时可见吗」，因此入库即拒，不留「入库即生效」的口子。
 //
 // 刻意不校验 `AnnounceTime` 是否在 `EffectiveFrom` 之前：公告与生效之间允许有间隔，
 // 强行相等会把合法数据卡掉；唯一硬约束是有效期区间非空。
-func (e BlacklistEntry) Validate() error {
+func ValidateBlacklistEntry(e BlacklistEntry) error {
 	if strings.TrimSpace(e.Symbol) == "" {
 		return fmt.Errorf("%w: blacklist entry symbol is required", ErrInvalidParams)
 	}
@@ -79,16 +69,16 @@ func (e BlacklistEntry) Validate() error {
 		return fmt.Errorf("%w: blacklist entry %s expires_at must be after effective_from",
 			ErrInvalidParams, e.Symbol)
 	}
-	if _, ok := blacklistStatuses[e.Status]; !ok {
+	if e.Status != BlacklistStatusActive && e.Status != BlacklistStatusRemoved {
 		return fmt.Errorf("%w: blacklist entry %s status %q is not one of [%s %s]",
 			ErrInvalidParams, e.Symbol, e.Status, BlacklistStatusActive, BlacklistStatusRemoved)
 	}
 	return nil
 }
 
-// ActiveAt 报告某时点该条目是否生效拦截：status 为 active 且落在
+// BlacklistEntryActiveAt 报告某时点该条目是否生效拦截：status 为 active 且落在
 // `[effective_from, expires_at)` 内。未生效 / 已过期 / 已移除都返回 false。
-func (e BlacklistEntry) ActiveAt(t time.Time) bool {
+func BlacklistEntryActiveAt(e BlacklistEntry, t time.Time) bool {
 	if e.Status != BlacklistStatusActive {
 		return false
 	}
@@ -96,6 +86,31 @@ func (e BlacklistEntry) ActiveAt(t time.Time) bool {
 		return false
 	}
 	return !t.Before(e.EffectiveFrom) && t.Before(e.ExpiresAt)
+}
+
+// BlacklistListHash 由名单内容派生 `list_version_hash`（64 位小写 hex）。
+//
+// 规范化编码（symbol 升序 / 时间折 UTC / 固定字段序 / 长度前缀帧）的唯一实现在
+// `contracts/risk.BlacklistList.Hash()`（ADR-040 D2，黄金向量取自 core 现实现）。
+// 本仓不另写一份：两边编码差一位就静默对不上，而各自的用例都会绿。
+func BlacklistListHash(list BlacklistList) (string, error) {
+	return list.Hash()
+}
+
+// VerifyBlacklistListHash 用名单内容重新派生并与声称值比对；不符即 fail-closed。
+//
+// 名单缺失 / 内容畸形 / hash 不符都必须显式失败，不许当成「没有名单」放过去
+// （ADR-046 D4：`source_policy` 只有 fail-closed）。
+func VerifyBlacklistListHash(claimed string, list BlacklistList) error {
+	derived, err := BlacklistListHash(list)
+	if err != nil {
+		return err
+	}
+	if claimed != derived {
+		return fmt.Errorf("%w: list %q derived %s, claimed %q",
+			ErrBlacklistHashMismatch, list.ListID, derived, claimed)
+	}
+	return nil
 }
 
 // GovernanceListParams 是 `governance_blacklist` 家族 params 的强类型视图。

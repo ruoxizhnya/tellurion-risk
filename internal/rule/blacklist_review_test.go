@@ -166,7 +166,7 @@ func TestBlacklistReviewDomain(t *testing.T) {
 		if err != nil || entry.Status != BlacklistStatusRemoved {
 			t.Fatalf("entry must be removed: %+v err=%v", entry, err)
 		}
-		if entry.ActiveAt(now) {
+		if BlacklistEntryActiveAt(entry, now) {
 			t.Fatal("removed entry must not be active")
 		}
 
