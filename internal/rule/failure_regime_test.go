@@ -40,9 +40,22 @@ func failureStressObservation(period int) FailureRegimeObservation {
 	return failureObservation(period, 0.03, 0.85, 1e7, -0.05, 0.005)
 }
 
+// failureRegimeFixtureSetHash 是 `failure.cn.fixture.v1` 的内容 hash。
+//
+// 写死成 golden 是刻意的：它同时钉住「编码口径」与「快照里那一串值」。
+// 编码口径一改（字段序、浮点格式、域标签），这里必红，而不必等到某份历史快照
+// 在别的环境里校验失败才发现 hash 不可复现。
+const failureRegimeFixtureSetHash = "89a99518f8e86f8cb437ab69444477910453725bb78a3e7176364499d8f6c260"
+
+// failureRegimeParamsJSON 是「引用已登记阈值集」的合法 params（版本 + 内容 hash）。
+func failureRegimeParamsJSON() string {
+	return `{"threshold_set_version":"failure.cn.fixture.v1","threshold_set_hash":"` +
+		failureRegimeFixtureSetHash + `"}`
+}
+
 func mustFailureRule(t *testing.T) *FailureRegimeRule {
 	t.Helper()
-	params, err := ParseFailureRegimeParams(json.RawMessage(`{"threshold_set_version":"failure.cn.fixture.v1"}`))
+	params, err := ParseFailureRegimeParams(json.RawMessage(failureRegimeParamsJSON()))
 	if err != nil {
 		t.Fatalf("ParseFailureRegimeParams: %v", err)
 	}
@@ -57,7 +70,8 @@ func mustFailureRule(t *testing.T) *FailureRegimeRule {
 func TestFailureRegimeRule(t *testing.T) {
 	// ① 阈值未登记 ⇒ 拒绝，且不留任何默认值入口。
 	unregistered, err := ParseFailureRegimeParams(
-		json.RawMessage(`{"threshold_set_version":"failure.cn.not_registered.v1"}`))
+		json.RawMessage(`{"threshold_set_version":"failure.cn.not_registered.v1","threshold_set_hash":"` +
+			failureRegimeFixtureSetHash + `"}`))
 	if err != nil {
 		t.Fatalf("解析未登记版本不该报错（登记判定在 Resolve）: %v", err)
 	}
@@ -76,18 +90,27 @@ func TestFailureRegimeRule(t *testing.T) {
 		t.Fatalf("拒绝文本未点名未登记与已登记版本：%v", err)
 	}
 
-	// ② 缺 threshold_set_version / 多写阈值数字 ⇒ 一律拒（数字只能来自注册表）。
+	// ② 缺 threshold_set_version / 缺内容 hash / 多写阈值数字 ⇒ 一律拒。
 	if _, err := ParseFailureRegimeParams(json.RawMessage(`{}`)); err == nil {
 		t.Fatal("缺 threshold_set_version 必须拒绝")
 	}
 	if _, err := ParseFailureRegimeParams(
-		json.RawMessage(`{"threshold_set_version":"failure.cn.fixture.v1","volatility":0.9}`)); err == nil {
+		json.RawMessage(`{"threshold_set_version":"failure.cn.fixture.v1"}`)); err == nil ||
+		!strings.Contains(err.Error(), "threshold_set_hash") {
+		t.Fatalf("缺内容 hash 必须拒绝并点名：%v", err)
+	}
+	if _, err := ParseFailureRegimeParams(
+		json.RawMessage(`{"threshold_set_version":"failure.cn.fixture.v1","threshold_set_hash":"abc"}`)); err == nil {
+		t.Fatal("内容 hash 不是 64 位 hex 必须拒绝")
+	}
+	if _, err := ParseFailureRegimeParams(
+		json.RawMessage(`{"threshold_set_version":"failure.cn.fixture.v1","threshold_set_hash":"` +
+			failureRegimeFixtureSetHash + `","volatility":0.9}`)); err == nil {
 		t.Fatal("在规则 params 里自带阈值数字必须拒绝")
 	}
 
 	// ③ 版本绑定：与快照 parameter_bounds 的 bounds_version 不一致 ⇒ 拒。
-	registered, err := ParseFailureRegimeParams(
-		json.RawMessage(`{"threshold_set_version":"failure.cn.fixture.v1"}`))
+	registered, err := ParseFailureRegimeParams(json.RawMessage(failureRegimeParamsJSON()))
 	if err != nil {
 		t.Fatalf("ParseFailureRegimeParams: %v", err)
 	}
@@ -207,6 +230,57 @@ func TestFailureRegimeRule(t *testing.T) {
 	}
 	if decision := gap.Observe(failureStressObservation(3)); decision.Transition != FailureRegimeStateDormant {
 		t.Fatalf("缺一期不擦掉已累积的确认：%+v", decision)
+	}
+}
+
+// TestFailureRegimeThresholdSetSelfProof 是快照自证判据：版本号相同但注册表内容被改
+// （哪怕版本号没动）⇒ 校验必须拒，并同时报出快照声明的 hash 与实际内容 hash。
+func TestFailureRegimeThresholdSetSelfProof(t *testing.T) {
+	set := failureRegimeThresholdRegistry["failure.cn.fixture.v1"]
+	if got := failureRegimeSetHash(set); got != failureRegimeFixtureSetHash {
+		t.Fatalf("注册表条目内容 hash = %s, want golden %s（编码口径或登记内容变了）",
+			got, failureRegimeFixtureSetHash)
+	}
+
+	// 同名版本原地改内容：旧快照（带旧 hash）必须校验失败。
+	original := set
+	defer func() { failureRegimeThresholdRegistry["failure.cn.fixture.v1"] = original }()
+	tampered := original
+	tampered.Thresholds.Volatility = 0.021
+	failureRegimeThresholdRegistry["failure.cn.fixture.v1"] = tampered
+
+	params, err := ParseFailureRegimeParams(json.RawMessage(failureRegimeParamsJSON()))
+	if err != nil {
+		t.Fatalf("解析合法 params: %v", err)
+	}
+	_, err = NewFailureRegimeRule(params, testFailureRegimeBounds)
+	if err == nil {
+		t.Fatal("同名版本内容被改后必须拒绝构造规则")
+	}
+	actual := failureRegimeSetHash(tampered)
+	if actual == failureRegimeFixtureSetHash {
+		t.Fatal("改内容后 hash 必须变化（否则自证形同虚设）")
+	}
+	if !strings.Contains(err.Error(), failureRegimeFixtureSetHash) {
+		t.Fatalf("拒绝文本未报出期望 hash：%v", err)
+	}
+	if !strings.Contains(err.Error(), actual) {
+		t.Fatalf("拒绝文本未报出实际 hash：%v", err)
+	}
+	if !strings.Contains(err.Error(), "内容 hash 不符") {
+		t.Fatalf("拒绝文本未点名原因：%v", err)
+	}
+
+	// 证据路径与校准状态属于「条目内容」：只改这两项，hash 也必须变。
+	evidenceChanged := original
+	evidenceChanged.Evidence = "reports/v2/elsewhere.md"
+	if failureRegimeSetHash(evidenceChanged) == failureRegimeFixtureSetHash {
+		t.Fatal("证据路径改了 hash 必须变")
+	}
+	statusChanged := original
+	statusChanged.CalibrationStatus = FailureRegimeCalibrationOOS
+	if failureRegimeSetHash(statusChanged) == failureRegimeFixtureSetHash {
+		t.Fatal("校准状态改了 hash 必须变")
 	}
 }
 

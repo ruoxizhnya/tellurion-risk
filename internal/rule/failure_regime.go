@@ -15,9 +15,12 @@ package rule
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"tellurion-risk/internal/event"
@@ -96,22 +99,60 @@ var failureRegimeThresholdRegistry = map[string]failureRegimeThresholdSet{
 	},
 }
 
+// failureRegimeSetHash 是阈值集内容的**内容寻址 hash**（自证用）。
+//
+// 为什么快照里不能只写版本号：版本号是**名字**，注册表条目内容可以被原地改而名字不动
+// （改代码、改配置都行）。只钉版本号时，审计拿到快照只能重建出「当时叫这个名字」，
+// 重建不出「当时用的是哪套数」。所以快照必须同时带内容 hash，校验时逐字段重算内容、
+// 与快照声明比对——同名版本改内容 ⇒ 必然对不上，且能报出期望值与实际值。
+//
+// 编码口径（改它 = 换 hash 域，全历史快照失效）：固定字段序、`\n` 连接、期望值用
+// `FormatFloat('g', -1)`（可逆、无尾零）；**不含版本号本身**——版本号是键，内容 hash
+// 只覆盖内容（阈值 + 绑定的 bounds_version + 证据 + 校准状态）。
+const failureRegimeSetHashDomain = "tellurion.failure_regime_threshold_set.v1"
+
+func failureRegimeSetHash(set failureRegimeThresholdSet) string {
+	fields := []string{
+		failureRegimeSetHashDomain,
+		"volatility=" + strconv.FormatFloat(set.Thresholds.Volatility, 'g', -1, 64),
+		"correlation=" + strconv.FormatFloat(set.Thresholds.Correlation, 'g', -1, 64),
+		"liquidity=" + strconv.FormatFloat(set.Thresholds.Liquidity, 'g', -1, 64),
+		"trend=" + strconv.FormatFloat(set.Thresholds.Trend, 'g', -1, 64),
+		"cost=" + strconv.FormatFloat(set.Thresholds.Cost, 'g', -1, 64),
+		"confirm_periods=" + strconv.Itoa(set.Thresholds.ConfirmPeriods),
+		"dormant_periods=" + strconv.Itoa(set.Thresholds.DormantPeriods),
+		"bounds_version=" + set.BoundsVersion,
+		"evidence=" + set.Evidence,
+		"calibration_status=" + set.CalibrationStatus,
+	}
+	sum := sha256.Sum256([]byte(strings.Join(fields, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
 // FailureRegimeParams 是 `failure_regime` 规则引用阈值集的形状。
 //
-// 只有 `threshold_set_version` 一个字段是刻意的：把阈值数字写进规则 params 就等于
-// 允许每份快照各带一套数，而「这套数校准过没有」将无处可查。数字只能来自注册表。
+// 两个字段都是**自证锚点**（缺一不可）：
+//   - `threshold_set_version` 是键（哪套阈值）；
+//   - `threshold_set_hash` 是内容 hash（当时那份内容长什么样）。
+//
+// 仍然不允许把阈值数字写进规则 params：那会变成每份快照各带一套数，「这套数校准过没有」
+// 将无处可查。数字只能来自注册表，快照只带键 + 内容 hash。
 type FailureRegimeParams struct {
 	ThresholdSetVersion string
+	// ThresholdSetHash 是快照携带的注册表条目内容 hash（64 位小写 hex）。
+	ThresholdSetHash string
 	// Registered 是**解析结果携带的判定**（由注册表派生），不是快照里可自报的字段。
 	Registered bool
 }
 
-// ParseFailureRegimeParams 严格解析规则 params：只接受 `threshold_set_version`，且不得为空。
+// ParseFailureRegimeParams 严格解析规则 params：`threshold_set_version` 与
+// `threshold_set_hash` 都必填，且 hash 必须是 64 位小写 hex。
 func ParseFailureRegimeParams(raw json.RawMessage) (FailureRegimeParams, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var wire struct {
 		ThresholdSetVersion string `json:"threshold_set_version"`
+		ThresholdSetHash    string `json:"threshold_set_hash"`
 	}
 	if err := dec.Decode(&wire); err != nil {
 		return FailureRegimeParams{}, fmt.Errorf("%w: failure_regime params: %v", ErrInvalidParams, err)
@@ -124,14 +165,28 @@ func ParseFailureRegimeParams(raw json.RawMessage) (FailureRegimeParams, error) 
 			"%w: failure_regime 缺少 threshold_set_version：阈值必须来自已登记阈值集，不接受默认值",
 			ErrInvalidParams)
 	}
-	p := FailureRegimeParams{ThresholdSetVersion: wire.ThresholdSetVersion}
+	if strings.TrimSpace(wire.ThresholdSetHash) == "" {
+		return FailureRegimeParams{}, fmt.Errorf(
+			"%w: failure_regime 缺少 threshold_set_hash：只钉版本号无法自证「当时用的是哪套阈值」",
+			ErrInvalidParams)
+	}
+	if !sha256HexPattern.MatchString(wire.ThresholdSetHash) {
+		return FailureRegimeParams{}, fmt.Errorf(
+			"%w: failure_regime 的 threshold_set_hash 必须是 64 位小写 hex，得到 %q",
+			ErrInvalidParams, wire.ThresholdSetHash)
+	}
+	p := FailureRegimeParams{
+		ThresholdSetVersion: wire.ThresholdSetVersion,
+		ThresholdSetHash:    wire.ThresholdSetHash,
+	}
 	_, p.Registered = failureRegimeThresholdRegistry[p.ThresholdSetVersion]
 	return p, nil
 }
 
-// Resolve 取出阈值内容，并校验它与快照边界版本绑定一致。
+// Resolve 取出阈值内容，并校验三件事：已登记、内容 hash 与快照声明一致、边界版本绑定一致。
 //
-// 未登记 ⇒ 拒（点名已登记版本与补法）；版本不一致 ⇒ 拒（点名两个版本）。
+// 顺序是有意的：先证「这套内容在注册表里」，再证「就是当时那份内容」，最后证
+// 「与快照的硬边界同一版本」。任何一步不过都拒绝，不返回「差不多」的阈值。
 func (p FailureRegimeParams) Resolve(boundsVersion string) (FailureRegimeThresholds, error) {
 	set, ok := failureRegimeThresholdRegistry[p.ThresholdSetVersion]
 	if !ok {
@@ -141,6 +196,13 @@ func (p FailureRegimeParams) Resolve(boundsVersion string) (FailureRegimeThresho
 				"internal/rule/failure_regime.go 的 failureRegimeThresholdRegistry，"+
 				"登记前该规则只能停在 draft/approved，不得 active",
 			ErrInvalidParams, p.ThresholdSetVersion, failureRegimeRegisteredVersions())
+	}
+	actual := failureRegimeSetHash(set)
+	if actual != p.ThresholdSetHash {
+		return FailureRegimeThresholds{}, fmt.Errorf(
+			"%w: failure_regime 阈值集 %q 内容 hash 不符，拒绝使用：快照声明 %s，注册表当前内容 hash %s"+
+				"（同名版本被改内容：改内容必须升版本并重新登记，不得原地改）",
+			ErrInvalidParams, p.ThresholdSetVersion, p.ThresholdSetHash, actual)
 	}
 	if strings.TrimSpace(boundsVersion) == "" {
 		return FailureRegimeThresholds{}, fmt.Errorf(
