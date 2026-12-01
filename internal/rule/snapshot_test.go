@@ -459,3 +459,82 @@ func TestParseBundle_FailsClosed(t *testing.T) {
 		t.Fatalf("unknown rule type: want ErrInvalidRuleType, got %v", err)
 	}
 }
+
+// TestResolveLatest_ParameterBoundsCarriesVersionHash 快照写入腿（V-33.P2 / V-36.P2 汇合处）：
+// parameter_bounds 进快照必须带「内容派生」的 version_hash，且这个版本号要被内容寻址校验住。
+// 少了它，provenance 只能拿 core 单侧自报的 bounds_version + 本地摘要，答不了
+// 「这份风控口径是哪一版、内容有没有被改过」。
+func TestResolveLatest_ParameterBoundsCarriesVersionHash(t *testing.T) {
+	svc, store := newHarness(t)
+	ctx := context.Background()
+	mustCreate(t, svc, CreateRequest{
+		RuleID: "r-bounds", Scope: ScopeGlobal, Type: RuleTypeParameterBounds,
+		Params: json.RawMessage(boundsBase),
+	})
+	mustApprove(t, svc, "r-bounds", 1)
+
+	rev, err := store.GetRevision(ctx, "r-bounds", 1)
+	if err != nil {
+		t.Fatalf("GetRevision: %v", err)
+	}
+	wantHash, err := VersionHash(rev)
+	if err != nil {
+		t.Fatalf("VersionHash: %v", err)
+	}
+	if rev.VersionHash != wantHash {
+		t.Fatalf("落库 version_hash 不是内容派生: %q != %q", rev.VersionHash, wantHash)
+	}
+
+	snap := mustResolveLatest(t, svc)
+	var carried *SnapshotRule
+	for idx, r := range snap.Rules {
+		if r.RuleID == "r-bounds" {
+			carried = &snap.Rules[idx]
+		}
+	}
+	if carried == nil {
+		t.Fatalf("parameter_bounds 未进快照: %+v", snap.Rules)
+	}
+	if carried.Type != RuleTypeParameterBounds || carried.VersionHash != wantHash {
+		t.Fatalf("快照携带的 version_hash 与内容不符: type=%q hash=%q want %q",
+			carried.Type, carried.VersionHash, wantHash)
+	}
+
+	// 读路径（bundle）必须把它带出去：core 侧能校验的就是这个字段。
+	data, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	bundle, err := ParseBundle(data)
+	if err != nil {
+		t.Fatalf("ParseBundle: %v", err)
+	}
+	var carriedByBundle bool
+	for _, r := range bundle.ForScope(ScopeGlobal) {
+		if r.RuleID != "r-bounds" {
+			continue
+		}
+		carriedByBundle = true
+		if r.VersionHash != wantHash {
+			t.Fatalf("bundle 丢了 version_hash: %q want %q", r.VersionHash, wantHash)
+		}
+	}
+	if !carriedByBundle {
+		t.Fatalf("bundle 的 global 作用域缺 parameter_bounds: %+v", bundle.ForScope(ScopeGlobal))
+	}
+
+	// 「内容有没有被改过」：换掉版本号后同一份快照哈希不再成立，不许被当成同一版口径。
+	tampered := snap.Clone()
+	for idx := range tampered.Rules {
+		if tampered.Rules[idx].RuleID == "r-bounds" {
+			tampered.Rules[idx].VersionHash = strings.Repeat("0", 64)
+		}
+	}
+	if err := tampered.Verify(); !errors.Is(err, ErrSnapshotMismatch) {
+		t.Fatalf("改掉 version_hash 后仍通过校验: want ErrSnapshotMismatch, got %v", err)
+	}
+	// 反向：未改动的快照必须能自证（否则上面的红是「一律必红」）。
+	if err := snap.Verify(); err != nil {
+		t.Fatalf("未改动快照校验失败: %v", err)
+	}
+}
