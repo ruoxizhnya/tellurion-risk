@@ -24,6 +24,16 @@ const (
 	AuditKindCooldownRelease = "cooldown_release"
 	// AuditKindTurnoverBudget 换手预算检查：一次下单在日度预算下的裁决。
 	AuditKindTurnoverBudget = "turnover_budget"
+
+	// AuditKindRegimeIdentified 必亏环境识别（I-V38.P6）：某一期被判定为失败环境，
+	// 必须点名命中的特征与阈值集版本——只写「识别了」在事后无法复核是哪套阈值判的。
+	AuditKindRegimeIdentified = "regime_identified"
+	// AuditKindRegimeSwitch 休眠/唤醒切换（I-V38.P6）：from 与 to 必须不同，
+	// 且 confirmed_periods 必须给（切换靠连续确认，不给确认期数就分不清「确认够了」还是「抖了一下」）。
+	AuditKindRegimeSwitch = "regime_switch"
+	// AuditKindRegimeCostThreshold 成本门槛裁决（I-V38.P6）：成本高到吃掉边际时，
+	// 该期是否仍允许下单。它必须留痕，否则「拦了但没记」与「没拦」在事后不可区分。
+	AuditKindRegimeCostThreshold = "regime_cost_threshold"
 )
 
 // auditEnvelope 只用来读 `payload.kind`；其余字段按类型各自解码。
@@ -74,18 +84,42 @@ func (e Event) validateAuditPayload() error {
 	if err := json.Unmarshal(e.Payload, &env); err != nil {
 		return fmt.Errorf("%w: payload is not a JSON object", ErrInvalidParams)
 	}
-	switch env.Kind {
-	case "":
+	if env.Kind == "" {
 		return nil
+	}
+	return ValidateAuditPayload(e.Payload)
+}
+
+// ValidateAuditPayload 是审计 payload 的**独立校验入口**（`payload.kind` 必填）。
+//
+// 单独导出是因为生产侧（`internal/rule` 的必亏环境规则）在**发出**审计前就要自检，
+// 不能等到回传落库才发现形状不对；两处（发出前 / 入库前）用同一份校验，
+// 避免「本地能发、服务端拒收」的分歧。
+func ValidateAuditPayload(raw json.RawMessage) error {
+	var env auditEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return fmt.Errorf("%w: payload is not a JSON object", ErrInvalidParams)
+	}
+	switch env.Kind {
 	case AuditKindCooldownFreeze:
-		return validateFreezePayload(e.Payload)
+		return validateFreezePayload(raw)
 	case AuditKindCooldownRelease:
-		return validateReleasePayload(e.Payload)
+		return validateReleasePayload(raw)
 	case AuditKindTurnoverBudget:
-		return validateBudgetPayload(e.Payload)
+		return validateBudgetPayload(raw)
+	case AuditKindRegimeIdentified:
+		return validateRegimeIdentifiedPayload(raw)
+	case AuditKindRegimeSwitch:
+		return validateRegimeSwitchPayload(raw)
+	case AuditKindRegimeCostThreshold:
+		return validateRegimeCostThresholdPayload(raw)
+	case "":
+		return fmt.Errorf("%w: 审计 payload 缺少 kind", ErrInvalidParams)
 	default:
-		return fmt.Errorf("%w: 未知审计事件 kind %q（只接受 %s / %s / %s）",
-			ErrInvalidParams, env.Kind, AuditKindCooldownFreeze, AuditKindCooldownRelease, AuditKindTurnoverBudget)
+		return fmt.Errorf("%w: 未知审计事件 kind %q（只接受 %s / %s / %s / %s / %s / %s）",
+			ErrInvalidParams, env.Kind, AuditKindCooldownFreeze, AuditKindCooldownRelease,
+			AuditKindTurnoverBudget, AuditKindRegimeIdentified, AuditKindRegimeSwitch,
+			AuditKindRegimeCostThreshold)
 	}
 }
 
@@ -142,6 +176,106 @@ func validateBudgetPayload(raw json.RawMessage) error {
 	}
 	if strings.TrimSpace(p.Decision) == "" {
 		return fmt.Errorf("%w: %s 缺少 decision（放行 / 降级 / 拒绝必须留痕）", ErrInvalidParams, AuditKindTurnoverBudget)
+	}
+	return nil
+}
+
+// regimeIdentifiedPayload 识别事件的必填形状（I-V38.P6）。
+type regimeIdentifiedPayload struct {
+	Period              *int     `json:"period"`
+	ThresholdSetVersion string   `json:"threshold_set_version"`
+	Features            []string `json:"features"`
+	Unavailable         []string `json:"unavailable,omitempty"`
+}
+
+// regimeSwitchPayload 休眠/唤醒切换的必填形状。
+type regimeSwitchPayload struct {
+	Period           *int   `json:"period"`
+	From             string `json:"from"`
+	To               string `json:"to"`
+	ConfirmedPeriods *int   `json:"confirmed_periods"`
+	Reason           string `json:"reason"`
+}
+
+// regimeCostThresholdPayload 成本门槛裁决的必填形状。
+type regimeCostThresholdPayload struct {
+	Period    *int     `json:"period"`
+	Cost      *float64 `json:"cost"`
+	Threshold *float64 `json:"threshold"`
+	Decision  string   `json:"decision"`
+}
+
+func validateRegimeIdentifiedPayload(raw json.RawMessage) error {
+	var p regimeIdentifiedPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return fmt.Errorf("%w: %s payload is malformed: %v", ErrInvalidParams, AuditKindRegimeIdentified, err)
+	}
+	if p.Period == nil || *p.Period < 0 {
+		return fmt.Errorf("%w: %s 需要 period >= 0（哪一期识别的必须可定位）", ErrInvalidParams, AuditKindRegimeIdentified)
+	}
+	if strings.TrimSpace(p.ThresholdSetVersion) == "" {
+		return fmt.Errorf("%w: %s 缺少 threshold_set_version（不点名阈值版本就无法复核是哪套阈值判的）",
+			ErrInvalidParams, AuditKindRegimeIdentified)
+	}
+	if len(p.Features) == 0 {
+		return fmt.Errorf("%w: %s 的 features 不能为空（识别必须有命中的特征作为出处）",
+			ErrInvalidParams, AuditKindRegimeIdentified)
+	}
+	for _, feature := range p.Features {
+		if strings.TrimSpace(feature) == "" {
+			return fmt.Errorf("%w: %s 的 features 含空白项", ErrInvalidParams, AuditKindRegimeIdentified)
+		}
+	}
+	return nil
+}
+
+func validateRegimeSwitchPayload(raw json.RawMessage) error {
+	var p regimeSwitchPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return fmt.Errorf("%w: %s payload is malformed: %v", ErrInvalidParams, AuditKindRegimeSwitch, err)
+	}
+	if p.Period == nil || *p.Period < 0 {
+		return fmt.Errorf("%w: %s 需要 period >= 0", ErrInvalidParams, AuditKindRegimeSwitch)
+	}
+	if strings.TrimSpace(p.From) == "" || strings.TrimSpace(p.To) == "" {
+		return fmt.Errorf("%w: %s 需要 from/to（切换前后的状态必须写清）", ErrInvalidParams, AuditKindRegimeSwitch)
+	}
+	if p.From == p.To {
+		return fmt.Errorf("%w: %s 的 from 与 to 相同（%q）：没有切换就不是切换事件",
+			ErrInvalidParams, AuditKindRegimeSwitch, p.From)
+	}
+	if p.To != "dormant" && p.To != "normal" {
+		return fmt.Errorf("%w: %s 的 to 必须是 dormant / normal，得到 %q",
+			ErrInvalidParams, AuditKindRegimeSwitch, p.To)
+	}
+	if p.ConfirmedPeriods == nil || *p.ConfirmedPeriods < 1 {
+		return fmt.Errorf("%w: %s 需要 confirmed_periods >= 1（不给确认期数就分不清『确认够了』与『抖了一下』）",
+			ErrInvalidParams, AuditKindRegimeSwitch)
+	}
+	if strings.TrimSpace(p.Reason) == "" {
+		return fmt.Errorf("%w: %s 缺少 reason", ErrInvalidParams, AuditKindRegimeSwitch)
+	}
+	return nil
+}
+
+func validateRegimeCostThresholdPayload(raw json.RawMessage) error {
+	var p regimeCostThresholdPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return fmt.Errorf("%w: %s payload is malformed: %v", ErrInvalidParams, AuditKindRegimeCostThreshold, err)
+	}
+	if p.Period == nil || *p.Period < 0 {
+		return fmt.Errorf("%w: %s 需要 period >= 0", ErrInvalidParams, AuditKindRegimeCostThreshold)
+	}
+	if p.Cost == nil || *p.Cost < 0 {
+		return fmt.Errorf("%w: %s 需要 cost >= 0", ErrInvalidParams, AuditKindRegimeCostThreshold)
+	}
+	if p.Threshold == nil || *p.Threshold <= 0 {
+		return fmt.Errorf("%w: %s 需要 threshold > 0（门槛为 0 等于没有门槛）",
+			ErrInvalidParams, AuditKindRegimeCostThreshold)
+	}
+	if strings.TrimSpace(p.Decision) == "" {
+		return fmt.Errorf("%w: %s 缺少 decision（放行 / 拒绝必须留痕）",
+			ErrInvalidParams, AuditKindRegimeCostThreshold)
 	}
 	return nil
 }
