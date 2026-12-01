@@ -34,4 +34,11 @@ var (
 	ErrNoApprovedRules = errors.New("no approved rules")
 	// ErrSnapshotMismatch 内容寻址被破坏：derive hash ≠ 声称 hash，或同 hash 不同内容。fail-loud，不吞（contracts/risk 别名）。
 	ErrSnapshotMismatch = contractsrisk.ErrSnapshotMismatch
+	// ErrBlacklistEntryNotFound 名单条目不存在（V-31 复核面，I-V31.P6）。
+	ErrBlacklistEntryNotFound = errors.New("blacklist entry not found")
+	// ErrBlacklistReviewNotFound 复核记录不存在（申诉 / 移除的留痕行）。
+	ErrBlacklistReviewNotFound = errors.New("blacklist review not found")
+	// ErrBlacklistReviewConflict 复核状态机不允许的跃迁：无审批移除 / 自批 /
+	// 重复申诉 / 同一审批二次消费 / ingest 复活已移除条目。
+	ErrBlacklistReviewConflict = errors.New("blacklist review conflict")
 )

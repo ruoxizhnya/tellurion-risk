@@ -525,6 +525,12 @@ func TestMigrations_PinTheAdjudicatedShape(t *testing.T) {
 		"risk.circuit_orders",
 		"breaker_id  TEXT PRIMARY KEY",
 		"CHECK (action IN ('halt','cancel_all'))",
+		// V-31 复核面（I-V31.P6）：名单真相 + append-only 留痕；无审批移除在库层不可表达。
+		"risk.blacklist_entries",
+		"CHECK (expires_at > effective_from)",
+		"risk.blacklist_reviews",
+		"CHECK ((kind = 'removal') = (approval_seq IS NOT NULL))",
+		"CREATE INDEX IF NOT EXISTS blacklist_reviews_symbol_idx",
 	}
 	for _, want := range required {
 		if !strings.Contains(all, want) {

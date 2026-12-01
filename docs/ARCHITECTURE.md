@@ -20,7 +20,7 @@ verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节�
   → version_hash                       → RiskPolicy（进程内）
         │                                     │
         ↓                                     ↓
-   risk.rule_defs / _revisions / _snapshots / limits / events / breakers / audit
+   risk.rule_defs / _revisions / _snapshots / limits / events / breakers / audit / blacklist_*
 
    监控层：exposure / alerts / evaluate（聚合，异步）
 ```
@@ -46,15 +46,18 @@ internal/
                      `governance_blacklist` / `overnight_budget`，写侧严格 / 读侧只拒未知键，见 db-schema §7）、
                      VersionHash、快照内容寻址（Snapshot / SnapshotHash / ParseBundle）、
                      名单模型（blacklist.go：BlacklistEntry 入库校验 + PIT 生效判定）与
+                     V-31 复核面（blacklist_review.go：条目入库 / 申诉 / 审批 / 移除 / 历史 +
+                     BlacklistStore 端口与 Memory 实现）、
                      隔夜阈值族（overnight.go：校准白名单 + 「未校准拒绝启用」闸门）、
-                      Store 端口（含 Tx 事务语义）+ Memory 实现、Migrations()（**12 条**幂等 DDL：1 schema + 7 表 + 3 索引 + 1 ALTER，实测 `internal/rule/ddl.go`）、
+                      Store 端口（含 Tx 事务语义）+ Memory 实现、Migrations()（**15 条**幂等 DDL：1 schema + 9 表 + 4 索引 + 1 ALTER，实测 `internal/rule/ddl.go`）、
                       Service（Create / Update / Approve / List / Audit / Resolve / GetSnapshot）
-  pgstore/           PG 实现：rule.Store / event.Store / event.Reader / breaker.Store（Tx = 数据库事务 + FOR UPDATE 行锁）+ Migrate
+  pgstore/           PG 实现：rule.Store / event.Store / event.Reader / breaker.Store /
+                     rule.BlacklistStore（BlacklistStore 类型；Tx = 数据库事务 + FOR UPDATE 行锁）+ Migrate
   event/             X3c 事件：wire Event / 逐条校验 / 去重键 + Memory 实现 / Service.Ingest；
                      监控聚合：Reader 端口 + Memory/PG 读取 + exposure / alerts / evaluate 投影（ADR-0004）
   breaker/           X3d 熔断：wire Command / 冻结动作枚举 / 幂等键 + Memory 实现 / Service.Apply
   httpapi/           传输层：标准库 http.ServeMux 的 4 个规则端点 + 3 个快照端点 + 1 个审计读端点 +
-                     1 个事件端点 + 1 个熔断端点 + 3 个监控端点（**全部**过 Authorizer 闸）+
+                     1 个事件端点 + 1 个熔断端点 + 3 个监控端点 + 4 个黑名单复核端点（**全部**过 Authorizer 闸）+
                      严格解码 + wire code 映射；auth.go 是 kit net/http 适配，policy.go 是路由 → 角色表
 doc.go               仓级包文档（无代码）
 ```
@@ -201,6 +204,8 @@ contracts（`risk` 快照 DTO 于 2026-11-11 落 v0.10.0）+ kit（鉴权，2026
 | `risk.rule_snapshots` | 🔶 已实装（X3b）：Memory / PG Store 读写 + DDL 已落（启动时执行）；写入 / 读取 / ParseBundle 三处重新 derive hash 校验 | 内容寻址、不可变；写入时以重新 derive 的 hash 为准（样板 `pkg/storage/factor_definition.go:94-97`：库里存的 hash 与 derive 值不符即拒） | 同 hash 重复写入 = no-op；同 hash 不同内容 = **fail-loud**（不许 `ON CONFLICT DO NOTHING` 吞掉） |
 | `risk.risk_events` | 🔶 已实装（X3c）：`internal/event` + Memory/PG 写入 + DDL 已落（启动时执行）；读侧已实装（2026-10-24）：`event.Reader` 供 monitor/* 聚合 | 唯一 owner = 本仓；去重键 `(run_id, order_id, event_seq)`；`raw` 保留事件原文；监控按 `event_ts` 窗口只读 | 事件回传允许延迟、**不允许丢**；整批原子写入；部分失败 → `207` + 逐条明细 |
 | `risk.circuit_orders` | 🔶 已实装（X3d）：`internal/breaker` + Memory/PG 写入 + DDL 已落 | `breaker_id` UNIQUE；记录下发与执行状态（今天只写 `applied`） | 同键同载荷 → `already_applied`；同键不同载荷 → `409` |
+| `risk.blacklist_entries` | ✅ 已实装（2026-12-01，V-31.P2/P6）：`internal/rule/blacklist_review.go` + Memory/PG 写入 + DDL 已落 | 名单真相：`symbol` 主键、公告时间与 `[effective_from, expires_at)` 生效窗口；`removed` 只能由复核产生 | ingest 不得复活已移除条目（`409 blacklist_review_conflict`）；入库 ≠ 生效 |
+| `risk.blacklist_reviews` | ✅ 已实装（2026-12-01，V-31.P6）：同上 | 复核留痕 append-only；`removal` 必须带 `approval_seq` 指向已批准申诉 | 无审批移除 / 自批 / 重复消费审批 → `409 blacklist_review_conflict` |
 | `risk.audit_logs` | 待建（**新表**） | 规则 / 审批 / 熔断的人操作留痕 | **不迁、不复用** core 的 `audit_logs`：后者是 ADR-017 鉴权访问审计（`pkg/storage/postgres.go:335` DDL、`pkg/auth/auth.go:492` `RecordAudit` 写入），语义不同（`docs/db-schema.md` §1 注） |
 | `quant.run_provenance.risk_rules_hash` | 表与写入路径已落（QT-63）；~~生产者写空串（F3）~~ 已由 QT-66 换成真值（2026-10-25，core 腿） | X3b 把空串换成真值 ✅；只存「输入身份」，不存 status | 同一 `run_id` 写不同 hash ⇒ fail-loud（QT-63 ④-⑦） |
 
@@ -217,7 +222,7 @@ contracts（`risk` 快照 DTO 于 2026-11-11 落 v0.10.0）+ kit（鉴权，2026
 
 | # | 事项 | 当前状态 | 建议 / 影响 |
 |---|---|---|---|
-| R1 | `/api/risk/*` 前缀所有权（F4） | core 已有四条进程内端点；本仓目标面同前缀 | 建议：本仓只拥有 `rules` / `snapshots` / `resolve` / `events` / `breakers` / `audit` / `monitor`；core 四条**永不迁入**；网关按最长前缀转发。拍板时机 = 升格 ADR |
+| R1 | `/api/risk/*` 前缀所有权（F4） | core 已有四条进程内端点；本仓目标面同前缀 | 建议：本仓只拥有 `rules` / `snapshots` / `resolve` / `events` / `breakers` / `audit` / `monitor` / `blacklist`；core 四条**永不迁入**；网关按最长前缀转发。拍板时机 = 升格 ADR |
 | R2 | 事件写入路径：服务侧异步收集 vs 内核回调 | `docs/db-schema.md` §5 未定稿 | 影响 C 组 `POST /events` 的重试与 `207` 语义；X3c 开工前拍 |
 | R3 | compliance / alert 归属（U7） | **已裁（2026-10-24）**：检测器留 core，通道编排与报送归本仓 | 形状已冻结为只读 `risk_events` 聚合/报表（ADR-0004）；生产侧接线（core `alertLoop` → `POST /events`）**已落（2026-10-25）**，外部推送通道、生产侧重发 / outbox（现在满则丢弃、5xx 不重发）仍待 |
 | R4 | 鉴权角色矩阵 | **已裁（2026-10-25）**：读 viewer / 写 trader / 规则发布与审批 admin；机制在 kit `auth/httpadapter`，策略表在本仓 `internal/httpapi/policy.go`（ADR-0005）。**补裁（裁-17）**：服务间角色 `service` 只开 `resolve` / `events` 两条，`audit` 与管理面不开（ADR-0006） | 全端点 fail-closed；无 secret + 非回环拒绝启动；`service` 与真人角色并列写在同一条 `Roles`（any-of 且 kit 不排序） |

@@ -21,6 +21,8 @@ verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`S
 | `risk.risk_events` | 裁决事件留痕（run 后异步批量回传；去重键 `run_id + order_id + event_seq`，`raw` 保留原文）；监控的**唯一读源**（敞口 / 告警 / evaluate） | ✅ DDL + Memory/PG（2026-10-24，X3c；监控读取 2026-10-24） |
 | `risk.circuit_orders` | 熔断指令下发记录（幂等键 `breaker_id`；载荷身份 action + scope + reason） | ✅ DDL + Memory/PG（2026-10-24，X3d） |
 | `risk.audit_logs` | **规则与审批的操作审计**（谁改了哪条规则、谁批的） | 🔶 DDL 已落（**新表**，与现 `audit_logs` 无关、不复用——后者是 ADR-017 鉴权访问审计（`tellurion:pkg/auth` 写入），留 core） |
+| `risk.blacklist_entries` | 治理黑名单的**名单真相**（V-31.P2）：`symbol` / `reason` / `source` / `announce_time` / 生效窗口 / `status` | ✅ DDL + Memory/PG（2026-12-01，`RISK-V2-W2-BLACKLIST-REVIEW`） |
+| `risk.blacklist_reviews` | 复核留痕（V-31.P6）：申诉与移除**共用一张 append-only 表**，移除必须引用已批准申诉 | ✅ DDL + Memory/PG（2026-12-01，同上） |
 
 **约束（2026-10-23 落地）**：
 
@@ -52,6 +54,17 @@ verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`S
   `status` 今天只写 `'applied'`（执行方 ACK 状态待升格 ADR）；`received_at` 与 `command_ts` 分开存。
 - `version_hash` 由 `rule_id + revision + scope + type + 规范化 params` 派生（域 `tellurion.risk_rule_version_hash.v1`），
   不含 `description` / `status` / 时间（见 `docs/adr/0002-规则版本-hash-与审批状态机的裁决.md`）。
+- `blacklist_entries`（2026-12-01，V-31.P2/P6）：`PRIMARY KEY (symbol)` —— 一条标的当前只留一条在册记录；
+  `CHECK (btrim(symbol) <> '')` / `CHECK (btrim(reason) <> '')` / `CHECK (btrim(source) <> '')`
+  与 `BlacklistEntry.Validate` 同口径（缺原因 / 来源 / 公告时间即拒入库）；
+  `CHECK (expires_at > effective_from)` 保证生效窗口非空。**生效判定不在库层**：
+  消费方按 `[effective_from, expires_at)` 左闭右开判 PIT——入库 ≠ 已生效。
+  `status` 只有 `active` / `removed`；`removed` **只能**由复核流程产生，ingest 不得复活（服务层拒，`ErrBlacklistReviewConflict`）。
+- `blacklist_reviews`（2026-12-01，V-31.P6）：`seq BIGSERIAL PRIMARY KEY` 是全局单调的历史序号；
+  `symbol` 外键指向 `blacklist_entries`；`CHECK (kind IN ('appeal','removal'))`；
+  `CHECK ((kind = 'removal') = (approval_seq IS NOT NULL))` —— **「无审批移除」在库层不可表达**；
+  `CHECK (kind <> 'appeal' OR status IN ('pending','approved'))` —— 申诉只有待决/已批准两态（`applied` 只属移除）。
+  本表**只追加**：审批是 `pending → approved` 的状态跃迁（`decided_by` / `decided_at` 回填），不删行、不改内容。
 
 **红线**：`risk` schema 只有本仓能写；内核与实盘只经 port 读快照、经端口回传事件。
 
@@ -242,7 +255,9 @@ verified-by: 2026-11-11 文档对齐审计 —— 限额双 owner 已收口（`S
 **未覆盖（如实登记）**：`risk.rule_defs.type` / `risk.rule_revisions.type` 的 DDL `CHECK` 仍只列旧四类，
 即两族规则**尚未能落 PG**（内存 Store 与快照读路径可用）。改 DDL 属 W2 落库范围，不在 R-01 边界内
 （任务单明列 `ddl.go` 禁改）；重开条件见 `reports/v2/E-V31-1/list-model.md` 与
-`reports/v2/E-V32-1/thresholds.md`。名单条目（`BlacklistEntry`）与阈值族的**入库表**同样待 W2 立单。
+`reports/v2/E-V32-1/thresholds.md`。**名单条目入库表已于 2026-12-01 落地**（`risk.blacklist_entries` +
+`risk.blacklist_reviews`，见 §1；`RISK-V2-W2-BLACKLIST-REVIEW`）；阈值族入库表与上面两处 `type` CHECK
+仍待立单。
 
 ## 8. 「限额真相」双 owner 登记（2026-11-07 登记 · **2026-11-11 已收口**）
 

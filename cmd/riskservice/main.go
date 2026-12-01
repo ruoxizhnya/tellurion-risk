@@ -110,6 +110,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("riskservice: %v", err)
 	}
+	// V-31 复核面（I-V31.P6）：名单真相与申诉/审批/移除留痕。Store 未装配时四条
+	// 路由不注册——不存在「端点开着但写不进库」的假面。
+	blacklist, err := rule.NewBlacklistService(rule.BlacklistOptions{Store: stores.blacklist})
+	if err != nil {
+		log.Fatalf("riskservice: %v", err)
+	}
 	tokens := auth.NewTokenService(auth.Config{JWTSecret: startup.Secret})
 	// 三态装配：第 3 态（显式 loopback-published）用开放闸；第 1/2 态都走 kit 闸
 	// （有 secret ⇒ 全闸；无 secret ⇒ 写端点 503、读端点公开）。
@@ -126,6 +132,7 @@ func main() {
 		Handler: httpapi.New(svc,
 			httpapi.WithEvents(events),
 			httpapi.WithBreakers(breakers),
+			httpapi.WithBlacklist(blacklist),
 			httpapi.WithAuthorizer(authorizer),
 			httpapi.WithReadiness(stores.ready),
 			httpapi.WithEventIngestConfigured(eventsExpected),
@@ -266,6 +273,8 @@ type stores struct {
 	rules    rule.Store
 	events   event.Store
 	breakers breaker.Store
+	// blacklist 是名单条目与复核留痕的持久化端口（V-31.P6）。
+	blacklist rule.BlacklistStore
 	// ready 是 /readyz 的检查（G1）：PG 可连 + 迁移已执行；内存档恒就绪。
 	ready func(context.Context) error
 }
@@ -275,10 +284,11 @@ func openStores(dsn string) (stores, func(), error) {
 	if dsn == "" {
 		log.Printf("riskservice: RISK_DATABASE_URL is empty, using in-memory store (non-persistent)")
 		return stores{
-			rules:    rule.NewMemory(),
-			events:   event.NewMemory(),
-			breakers: breaker.NewMemory(),
-			ready:    func(context.Context) error { return nil },
+			rules:     rule.NewMemory(),
+			events:    event.NewMemory(),
+			breakers:  breaker.NewMemory(),
+			blacklist: rule.NewMemoryBlacklistStore(),
+			ready:     func(context.Context) error { return nil },
 		}, func() {}, nil
 	}
 	db, err := sql.Open("pgx", dsn)
@@ -319,5 +329,11 @@ func openStores(dsn string) (stores, func(), error) {
 		}
 		return nil
 	}
-	return stores{rules: st, events: st, breakers: st, ready: ready}, func() { _ = db.Close() }, nil
+	return stores{
+		rules:     st,
+		events:    st,
+		breakers:  st,
+		blacklist: pgstore.NewBlacklistStore(db),
+		ready:     ready,
+	}, func() { _ = db.Close() }, nil
 }

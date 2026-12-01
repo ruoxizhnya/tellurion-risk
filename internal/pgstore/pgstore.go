@@ -61,7 +61,12 @@ func (s *Store) Tx(ctx context.Context, fn func(rule.Store) error) error {
 
 // inTx 是事务骨架：写路径共用，保证 BEGIN / ROLLBACK / COMMIT 只有一处实现。
 func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	return inTx(ctx, s.db, fn)
+}
+
+// inTx 是包级事务骨架：规则 Store 与名单复核 Store 都走这一处。
+func inTx(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("pgstore: begin: %w", err)
 	}

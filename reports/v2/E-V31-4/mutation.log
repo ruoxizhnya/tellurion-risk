@@ -1,0 +1,47 @@
+# E-V31-4 · mutation.log
+
+任务：`RISK-V2-W2-BLACKLIST-REVIEW`（V-31.P6 / I-V31.P6 复核面）
+判据命令：`go test ./internal/httpapi -run TestBlacklistReview -v`
+破坏验证位置：**临时副本**（`%TEMP%\risk-mut-v314`，从工作区 robocopy 复制，不含 `.git`），
+按 repoguard 施工纪律不在共享工作树里「改坏 → 跑 → 还原」，避免并发会话看到假红。
+
+=== E-V31-4 / mutation #1（移除不再要求「已批准申诉」→ 无审批移除被放行） ===
+time (local)      : 2026-12-01
+target            : tellurion-risk:internal/rule/blacklist_review.go（`BlacklistService.Remove`）
+改坏              : `approval.Status != ReviewStatusApproved` 改成
+                    `(approval.Status != ReviewStatusApproved && false)`（等价于去掉审批闸门）
+命令              : go test ./internal/httpapi -run TestBlacklistReview -count=1
+改坏后退出码      : 1（非 0，FAIL）
+失败证据          :
+  --- FAIL: TestBlacklistReview (0.00s)
+      blacklist_review_test.go:64: status = 200, want 409 (body {"seq":2,"symbol":"600000.SH",
+        "kind":"removal","status":"applied",...,"approval_seq":1,"actor":"carol",...})
+  FAIL
+  FAIL	tellurion-risk/internal/httpapi	0.065s
+改坏后文件 SHA256 : E1F5A16CF59DDCADBED6F8FF20AD4A0929A009019BF050B0E9C9993A3E4F12DD
+改坏前文件 SHA256 : 9FC63CD06CFAE08C00CAE4E154D48ACEC647DFDFA53741EB8BEE3BF94BBABC41
+还原后文件 SHA256 : 9FC63CD06CFAE08C00CAE4E154D48ACEC647DFDFA53741EB8BEE3BF94BBABC41
+逐字节一致        : 是 —— 用改坏前的备份文件 copy 覆盖还原，还原后 SHA256 与改坏前**逐字节相同**（三处 SHA256 均为实测）
+还原后命令        : go test ./internal/httpapi -run TestBlacklistReview -count=1
+还原后退出码      : 0（exit code: 0，ok tellurion-risk/internal/httpapi）
+结论              : 「无审批不得移除」被用例真钉住：去掉审批闸门，pending 申诉立刻能换来 applied 移除，用例红。
+
+=== E-V31-4 / mutation #2（移除不再要求理由 → 空理由也能落库） ===
+time (local)      : 2026-12-01
+target            : tellurion-risk:internal/rule/blacklist_review.go（`BlacklistService.Remove` 入参校验）
+改坏              : `reason == ""` 改成 `(reason == "" && false)`（等价于不再拒收空理由）
+命令              : go test ./internal/httpapi -run TestBlacklistReview -count=1
+改坏后退出码      : 1（非 0，FAIL）
+失败证据          :
+  --- FAIL: TestBlacklistReview (0.00s)
+      blacklist_review_test.go:91: status = 200, want 400 (body {"seq":2,"symbol":"600000.SH",
+        "kind":"removal","status":"applied","reason":"",...})
+  FAIL
+  FAIL	tellurion-risk/internal/httpapi	0.074s
+改坏后文件 SHA256 : 23BD6ADE3A7CAD5DF300D2117D6F806DE8C272BB396667C38124369DA68CFB80
+改坏前文件 SHA256 : 9FC63CD06CFAE08C00CAE4E154D48ACEC647DFDFA53741EB8BEE3BF94BBABC41
+还原后文件 SHA256 : 9FC63CD06CFAE08C00CAE4E154D48ACEC647DFDFA53741EB8BEE3BF94BBABC41
+逐字节一致        : 是 —— 还原后与改坏前**逐字节相同**（三处 SHA256 均为实测）
+还原后命令        : go test ./internal/httpapi -run TestBlacklistReview -count=1
+还原后退出码      : 0（exit code: 0，ok tellurion-risk/internal/httpapi）
+结论              : 「移除须理由」同样被真钉住：去掉理由校验，空理由的移除落库成功，用例红。

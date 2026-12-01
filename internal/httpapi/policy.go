@@ -40,6 +40,14 @@ var riskPolicy = kithttp.MustNewPolicy(map[string]kithttp.Rule{
 	"GET /api/risk/monitor/exposure":  {Roles: []string{"viewer", "trader", "admin"}},
 	"GET /api/risk/monitor/alerts":    {Roles: []string{"viewer", "trader", "admin"}},
 	"POST /api/risk/monitor/evaluate": {Roles: []string{"viewer", "trader", "admin"}},
+
+	// ── 治理黑名单复核（V-31.P6）：申诉 trader，审批 / 移除 admin，历史读 viewer ──
+	// 移除是制度的执法动作，与「审批规则」同档（admin）；申诉是业务侧提交，按写口径 trader。
+	// 这四条都不开 service：复核是人负责的动作，机器凭证不代劳。
+	"POST /api/risk/blacklist/{symbol}/appeals":               {Roles: []string{"trader", "admin"}},
+	"POST /api/risk/blacklist/{symbol}/appeals/{seq}/approve": {Roles: []string{"admin"}},
+	"POST /api/risk/blacklist/{symbol}/removals":              {Roles: []string{"admin"}},
+	"GET /api/risk/blacklist/{symbol}/reviews":                {Roles: []string{"viewer", "trader", "admin"}},
 })
 
 // PolicyEntries 返回策略表副本，供守卫测试与路由表双向对拍。

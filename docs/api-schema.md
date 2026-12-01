@@ -1,16 +1,18 @@
 ---
 status: active
-last-verified: 2026-11-11
-verified-by: 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-11-09）与 `SVC-RISK-G2/G3/G4`（2026-11-10）收口后校准：探针腿已真跑、core 消费走 `contracts/risk` + `risk.PolicyFromSnapshot`（不经 `ParseBundle`）、`risk_manager.*` 已删；此前 G1 施工（`/healthz` `/readyz`、限流、错误码闭合表）+ G4 施工（`configured` 判别位、失败语义五类）
+last-verified: 2026-12-01
+verified-by: 2026-12-01 V-31 复核面落地（`RISK-V2-W2-BLACKLIST-REVIEW`）：新增 4 条黑名单复核端点 + 3 个错误码（`blacklist_entry_not_found` / `blacklist_review_not_found` / `blacklist_review_conflict`）；此前 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-11-09）与 `SVC-RISK-G2/G3/G4`（2026-11-10）收口后校准：探针腿已真跑、core 消费走 `contracts/risk` + `risk.PolicyFromSnapshot`（不经 `ParseBundle`）、`risk_manager.*` 已删；此前 G1 施工（`/healthz` `/readyz`、限流、错误码闭合表）+ G4 施工（`configured` 判别位、失败语义五类）
 ---
 
 # API Schema — tellurion-risk
 
-> **实现状态（2026-10-25，2026-11-07 补 G1，2026-11-10 收口 G2/G3/G4）**：**规则管理 4 端点 + 快照 3 端点 + 审计读 1 端点 + 事件回传 1 端点 +
-> 熔断 1 端点 + 监控 3 端点已落地，且全部过鉴权闸**；**公开探针 `/healthz` / `/readyz` 与按身份限流已落（G1，2026-11-07）**
+> **实现状态（2026-10-25，2026-11-07 补 G1，2026-11-10 收口 G2/G3/G4，2026-12-01 增 V-31 复核面）**：**规则管理 4 端点 + 快照 3 端点 + 审计读 1 端点 + 事件回传 1 端点 +
+> 熔断 1 端点 + 监控 3 端点 + 黑名单复核 4 端点已落地，且全部过鉴权闸**；**公开探针 `/healthz` / `/readyz` 与按身份限流已落（G1，2026-11-07）**
 > （`POST /rules`、`PUT /rules/{id}`、`POST /rules/{id}/approve`、`GET /rules`、`POST /resolve`、
 > `GET /snapshots/{hash}`、`GET /snapshots/{hash}/bundle`、`GET /audit`、`POST /events`、`POST /breakers`、
-> `GET /monitor/exposure`、`GET /monitor/alerts`、`POST /monitor/evaluate`）。
+> `GET /monitor/exposure`、`GET /monitor/alerts`、`POST /monitor/evaluate`、
+> `POST /blacklist/{symbol}/appeals`、`POST /blacklist/{symbol}/appeals/{seq}/approve`、
+> `POST /blacklist/{symbol}/removals`、`GET /blacklist/{symbol}/reviews`）。
 > 实现在 `internal/rule`（快照内容寻址 + `ParseBundle` 进程内边界）、`internal/event`（事件校验 + 去重键 +
 > **监控聚合读**）、`internal/breaker`（熔断指令 + 幂等键），传输在 `internal/httpapi`
 > （标准库 `net/http`，不是 gin），持久化有 Memory 与 PG（`internal/pgstore`，启动时执行幂等 DDL；
@@ -84,6 +86,9 @@ verified-by: 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-
 | `unauthenticated` / `forbidden` | 401 / 403 | 鉴权闸（非领域错误） |
 | `auth_unavailable` | 503 | 未装配 `Authorizer`；或无 secret 且未显式声明开放（第 2 态）——**写端点**一律此码，读端点不受影响（fail-closed） |
 | `rate_limited` | 429 | 限流（非领域错误） |
+| `blacklist_entry_not_found` | 404 | `rule.ErrBlacklistEntryNotFound` |
+| `blacklist_review_not_found` | 404 | `rule.ErrBlacklistReviewNotFound` |
+| `blacklist_review_conflict` | 409 | `rule.ErrBlacklistReviewConflict` |
 
 **幂等语义（写死，各有用例）**：
 - `POST /rules`：同 `rule_id` + 同内容 ⇒ **200** 返回既有 head（`created=false`）；同 `rule_id` 不同内容 ⇒ **409 `idempotency_conflict`**。
@@ -178,8 +183,8 @@ verified-by: 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-
 
 > **服务间调用（2026-10-25，裁-17 + ADR-0006）**：`POST /api/risk/resolve` 与 `POST /api/risk/events`
 > 这两条是 **core 代机器发起**的链路，策略表对它们额外开 `service` 角色（与 `trader` / `admin` 并列）。
-> 其余端点（含 `GET /api/risk/audit`、`POST /api/risk/breakers`、`monitor/*`、规则管理面）**不开** `service`：
-> 审计与审批是人负责的动作，机器凭证不代劳。新增档位**不放松**既有语义——`viewer` 调 `resolve` 仍 403。
+> 其余端点（含 `GET /api/risk/audit`、`POST /api/risk/breakers`、`monitor/*`、`blacklist/*`、规则管理面）**不开** `service`：
+> 审计、审批与黑名单复核是人负责的动作，机器凭证不代劳。新增档位**不放松**既有语义——`viewer` 调 `resolve` 仍 403。
 > 守卫：`TestPolicy_ServiceRoleScope` / `TestPolicy_ServiceRoleDeclaredExactlyTwice` /
 > `TestPolicy_ServiceRoleCoexistsWithHumanRoles`（`internal/httpapi/policy_test.go`）。
 
@@ -190,6 +195,36 @@ verified-by: 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-
 | GET | `/api/risk/monitor/exposure` | 跨策略 / 账户 / 标的敞口（按事件 payload 聚合） | ✅，需鉴权闸 |
 | GET | `/api/risk/monitor/alerts` | 告警列表（`verdict=alert` 的事件投影） | ✅，需鉴权闸 |
 | POST | `/api/risk/monitor/evaluate` | 按口径对已回传告警做一次报表评估（**不运行检测器**） | ✅，需鉴权闸 |
+
+### 治理黑名单复核（V-31.P6）—— ✅ 已实现（2026-12-01）
+
+| 方法 | 路径 | 用途 | 角色 |
+|---|---|---|---|
+| POST | `/api/risk/blacklist/{symbol}/appeals` | 提交申诉（**理由必填**；同一标的只允许一条待决申诉） | trader / admin |
+| POST | `/api/risk/blacklist/{symbol}/appeals/{seq}/approve` | 审批申诉（**四眼**：审批人不得是申诉人） | admin |
+| POST | `/api/risk/blacklist/{symbol}/removals` | 移除名单条目（**理由必填 + `approval_seq` 指向已批准申诉**） | admin |
+| GET | `/api/risk/blacklist/{symbol}/reviews` | 复核历史（append-only，按 `seq` 升序；空集编码 `[]`） | viewer / trader / admin |
+
+> 请求 / 响应形状（严格 JSON，未知字段拒收）：
+> - 申诉 `{"reason"}` → `201 {seq, symbol, kind:"appeal", status:"pending", reason, actor, at}`；
+> - 审批 `{}` → `200 {…, status:"approved", decided_by, decided_at}`；
+> - 移除 `{"reason","approval_seq"}` → `200 {seq, symbol, kind:"removal", status:"applied", approval_seq, actor, decided_by, at, decided_at}`；
+> - 历史 → `{symbol, reviews:[…], count}`。
+>
+> 失败语义（**拒收即不落库**，事务回滚、条目状态与历史都不变）：
+> - 缺理由 / 缺 `approval_seq` / 非法 `seq` / 未知字段 → `400 invalid_params`；
+> - 标的没有名单条目 → `404 blacklist_entry_not_found`；申诉 `seq` 不存在 → `404 blacklist_review_not_found`；
+> - 无审批移除、自批、申诉人自己执行移除、同一审批二次消费、重复待决申诉 → `409 blacklist_review_conflict`。
+>
+> 三条口径：① **审批是移除的唯一依据**——`blacklist_reviews` 的 DDL 让「无审批移除」不可表达；
+> ② **历史 append-only**——审批只回填 `decided_by` / `decided_at`，不删行、不改申诉正文；
+> ③ **actor 不由请求体自报**——一律取鉴权 claims。由此在 `AUTH_INSECURE_EXPOSURE=loopback-published`
+> 的第 3 态（所有调用方 actor 恒为 `open-access`）下，四眼原则会让审批恒 409：那是**显式开放鉴权**的
+> 已知代价，不是缺陷；要复核就必须配 `JWT_SECRET`。
+>
+> 不在本组端点里的事：名单条目的产生（盘前扫描 / 事件源 → `BlacklistService.UpsertEntry`，`I-V31.P3`；
+> 入库时**公告时间必填且不得为未来**）、命中拦截（core `pkg/risk`，`I-V31.P4`）、
+> 回测 PIT（core `pkg/backtest`，`I-V31.P5`）。
 
 > `GET /api/risk/rules` 的列表项：`{rule_id, revision, status, version_hash, scope, type, description?, active_revision?}`；
 > `status` 是 **head revision** 的状态（新建 draft 修订后 head 是 `draft`，即使上一条仍 `active`）；
@@ -457,4 +492,4 @@ verified-by: 2026-11-11 文档对齐审计 —— `SVC-CORE-RISK-RETIRE`（2026-
   （U7 拆分，ADR-0004）；本仓的 `monitor/*` 只做聚合、报表与通道编排
 - **不持有敞口真相**：敞口由 `risk_events.payload` 聚合而来，本仓不读订单 / 持仓；缺字段显性计为
   `unpriced_events`，不补零
-- **不接管** core :8085 的四条进程内 risk 端点（`/api/risk/calculate_position`、`detect_regime`、`check_stoploss`、`metrics`）——它们是 in-process `RiskManager` 的调试面，热路径不经过 HTTP；本仓只拥有 `rules` / `snapshots` / `resolve` / `events` / `breakers` / `monitor`（§9.1 F4 / R1）。
+- **不接管** core :8085 的四条进程内 risk 端点（`/api/risk/calculate_position`、`detect_regime`、`check_stoploss`、`metrics`）——它们是 in-process `RiskManager` 的调试面，热路径不经过 HTTP；本仓只拥有 `rules` / `snapshots` / `resolve` / `events` / `breakers` / `monitor` / `blacklist`（§9.1 F4 / R1）。

@@ -17,12 +17,13 @@ import (
 const MaxBodyBytes = 1 << 20
 
 // Server 是规则真相源的 HTTP 面（4 个规则管理端点 + 3 个快照端点 + 审计读 +
-// 事件回传 + 熔断指令 + 3 个监控端点）。monitor/* 只读 risk.risk_events 做聚合与报表，
-// 检测器仍在 core 进程内（ADR-0004）。所有端点都过鉴权闸（fail-closed）。
+// 事件回传 + 熔断指令 + 3 个监控端点 + 4 个黑名单复核端点）。monitor/* 只读
+// risk.risk_events 做聚合与报表，检测器仍在 core 进程内（ADR-0004）。所有端点都过鉴权闸（fail-closed）。
 type Server struct {
 	svc        *rule.Service
 	events     *event.Service
 	breakers   *breaker.Service
+	blacklist  *rule.BlacklistService
 	authorizer Authorizer
 	readiness  func(context.Context) error
 	limiter    *rateLimiter
@@ -58,6 +59,12 @@ func WithEventIngestConfigured(configured bool) Option {
 // WithBreakers 装配 X3d 熔断指令端点。
 func WithBreakers(svc *breaker.Service) Option {
 	return func(s *Server) { s.breakers = svc }
+}
+
+// WithBlacklist 装配 V-31 名单复核端点（申诉 / 审批 / 移除 / 历史）。
+// 不装配 ⇒ 四条路由不注册（与 events / breakers 同口径），不存在「半套复核面」。
+func WithBlacklist(svc *rule.BlacklistService) Option {
+	return func(s *Server) { s.blacklist = svc }
 }
 
 // WithRateLimit 覆盖默认限流（每秒 perSecond 个令牌、突发 burst）。
@@ -105,6 +112,14 @@ func (s *Server) routes() []routeSpec {
 	}
 	if s.breakers != nil {
 		out = append(out, routeSpec{"POST /api/risk/breakers", s.applyBreaker})
+	}
+	if s.blacklist != nil {
+		out = append(out,
+			routeSpec{"POST /api/risk/blacklist/{symbol}/appeals", s.submitAppeal},
+			routeSpec{"POST /api/risk/blacklist/{symbol}/appeals/{seq}/approve", s.approveAppeal},
+			routeSpec{"POST /api/risk/blacklist/{symbol}/removals", s.removeBlacklistEntry},
+			routeSpec{"GET /api/risk/blacklist/{symbol}/reviews", s.listBlacklistReviews},
+		)
 	}
 	return out
 }
@@ -412,6 +427,12 @@ func classify(err error) (int, string) {
 		return http.StatusInternalServerError, "internal"
 	case errors.Is(err, breaker.ErrIdempotencyConflict):
 		return http.StatusConflict, "idempotency_conflict"
+	case errors.Is(err, rule.ErrBlacklistEntryNotFound):
+		return http.StatusNotFound, "blacklist_entry_not_found"
+	case errors.Is(err, rule.ErrBlacklistReviewNotFound):
+		return http.StatusNotFound, "blacklist_review_not_found"
+	case errors.Is(err, rule.ErrBlacklistReviewConflict):
+		return http.StatusConflict, "blacklist_review_conflict"
 	case errors.Is(err, breaker.ErrInvalidParams),
 		errors.Is(err, breaker.ErrInvalidAction),
 		errors.Is(err, breaker.ErrInvalidScope):

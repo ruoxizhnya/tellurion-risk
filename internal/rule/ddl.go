@@ -109,6 +109,43 @@ var migrationStatements = []string{
 		status      TEXT NOT NULL DEFAULT 'applied',
 		received_at TIMESTAMPTZ NOT NULL
 	)`,
+
+	// blacklist_entries 是治理黑名单的名单真相（V-31.P2/P6，ADR-046 D4）。
+	// 入库硬约束与 BlacklistEntry.Validate 同口径：原因 / 来源 / 公告时间 / 有效期缺一不可；
+	// effective_from/expires_at 构成左闭右开生效窗口——「入库」不等于「已生效」。
+	`CREATE TABLE IF NOT EXISTS risk.blacklist_entries (
+		symbol          TEXT PRIMARY KEY CHECK (btrim(symbol) <> ''),
+		reason          TEXT NOT NULL CHECK (btrim(reason) <> ''),
+		source          TEXT NOT NULL CHECK (btrim(source) <> ''),
+		announce_time   TIMESTAMPTZ NOT NULL,
+		effective_from  TIMESTAMPTZ NOT NULL,
+		expires_at      TIMESTAMPTZ NOT NULL,
+		severity        TEXT NOT NULL DEFAULT '',
+		reviewer        TEXT NOT NULL DEFAULT '',
+		status          TEXT NOT NULL CHECK (status IN ('active','removed')),
+		updated_at      TIMESTAMPTZ NOT NULL,
+		CHECK (expires_at > effective_from)
+	)`,
+
+	// blacklist_reviews 是复核留痕（V-31.P6）：append-only，申诉与移除共用一张表。
+	// removal 必须带 approval_seq 指向已批准的申诉 ⇒「无审批移除」在库层也不可表达。
+	`CREATE TABLE IF NOT EXISTS risk.blacklist_reviews (
+		seq          BIGSERIAL PRIMARY KEY,
+		symbol       TEXT NOT NULL REFERENCES risk.blacklist_entries(symbol),
+		kind         TEXT NOT NULL CHECK (kind IN ('appeal','removal')),
+		status       TEXT NOT NULL CHECK (status IN ('pending','approved','applied')),
+		reason       TEXT NOT NULL CHECK (btrim(reason) <> ''),
+		approval_seq BIGINT,
+		actor        TEXT NOT NULL DEFAULT '',
+		decided_by   TEXT NOT NULL DEFAULT '',
+		at           TIMESTAMPTZ NOT NULL,
+		decided_at   TIMESTAMPTZ,
+		CHECK ((kind = 'removal') = (approval_seq IS NOT NULL)),
+		CHECK (kind <> 'appeal' OR status IN ('pending','approved'))
+	)`,
+
+	`CREATE INDEX IF NOT EXISTS blacklist_reviews_symbol_idx
+		ON risk.blacklist_reviews (symbol, seq)`,
 }
 
 // Migrations 返回迁移语句的副本（调用方不能改到内部数组）。

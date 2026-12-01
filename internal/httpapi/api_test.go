@@ -45,7 +45,15 @@ func newHarnessWithAuthorizer(t *testing.T, authorizer Authorizer) *harness {
 	if err != nil {
 		t.Fatalf("breaker.New: %v", err)
 	}
-	srv := New(svc, WithEvents(events), WithBreakers(breakers), WithAuthorizer(authorizer))
+	// 全量装配：黑名单复核面也开，路由表才是完整面（TestRouteTableEqualsPolicyTable 对拍）。
+	blacklist, err := rule.NewBlacklistService(rule.BlacklistOptions{
+		Store: rule.NewMemoryBlacklistStore(),
+		Now:   func() time.Time { return time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("rule.NewBlacklistService: %v", err)
+	}
+	srv := New(svc, WithEvents(events), WithBreakers(breakers), WithBlacklist(blacklist), WithAuthorizer(authorizer))
 	return &harness{srv: srv, client: &http.Client{}}
 }
 

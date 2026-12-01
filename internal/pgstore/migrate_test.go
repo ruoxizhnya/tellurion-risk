@@ -92,6 +92,8 @@ func TestFingerprint_IsDeterministic(t *testing.T) {
 // wantRiskTables 是本仓 risk schema 的全部表（docs/db-schema.md §1）。缺表就是迁移没跑全。
 var wantRiskTables = []string{
 	"audit_logs",
+	"blacklist_entries",
+	"blacklist_reviews",
 	"circuit_orders",
 	"limits",
 	"risk_events",

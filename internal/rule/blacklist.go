@@ -50,7 +50,10 @@ type BlacklistEntry struct {
 	Status        string    `json:"status"`
 }
 
-// Validate 是入库校验：缺原因 / 缺有效期 / 缺身份字段一律拒绝入库。
+// Validate 是入库校验：缺原因 / 缺有效期 / 缺公告时间 / 缺身份字段一律拒绝入库。
+//
+// 公告时间是 PIT 的锚点（V-31.P5 按公告时间生效、不得用事后名单回测）：
+// 没有公告时间的条目无法判定「当时可见吗」，因此入库即拒，不留「入库即生效」的口子。
 //
 // 刻意不校验 `AnnounceTime` 是否在 `EffectiveFrom` 之前：公告与生效之间允许有间隔，
 // 强行相等会把合法数据卡掉；唯一硬约束是有效期区间非空。
@@ -63,6 +66,10 @@ func (e BlacklistEntry) Validate() error {
 	}
 	if strings.TrimSpace(e.Source) == "" {
 		return fmt.Errorf("%w: blacklist entry %s source is required", ErrInvalidParams, e.Symbol)
+	}
+	if e.AnnounceTime.IsZero() {
+		return fmt.Errorf("%w: blacklist entry %s announce_time is required（无公告时间无法做 PIT 判定）",
+			ErrInvalidParams, e.Symbol)
 	}
 	if e.EffectiveFrom.IsZero() || e.ExpiresAt.IsZero() {
 		return fmt.Errorf("%w: blacklist entry %s validity window (effective_from/expires_at) is required",
